@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>聊天线索研判台</title>
+<link rel="stylesheet" href="/assets/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">研</div>
+    <div>
+      <div class="title">聊天线索研判台</div>
+      <div class="sub">群聊记录 · 风险线索辅助发现 · 内网离线运行</div>
+    </div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="import" class="on">数据导入</button>
+    <button data-tab="lead">线索工作台</button>
+    <button data-tab="search">原文检索</button>
+    <button data-tab="settings">模型设置</button>
+  </nav>
+  <div class="mode" id="modeBadge">加载中…</div>
+</header>
+
+<main>
+  <!-- ============ 数据导入 ============ -->
+  <section id="tab-import" class="tab on">
+    <div class="card">
+      <div class="card-head">
+        <h2>第一步 · 导入聊天记录</h2>
+        <span class="hint">支持 TXT、CSV/TSV（表头含 group_id, group_name, user_id, sender, ts, content）、JSON 数组</span>
+      </div>
+      <div class="tpl-row">
+        <div class="tpl-tip">
+          <b>导入模板</b>：<code>group_id</code> 群组ID、<code>user_id</code> 用户ID 是分析主键——按群组ID隔离，群内再按用户ID分别分析；<code>phone</code> 用户关联手机、<code>region</code> 所属区域为可选的用户属性，供展示与筛选。
+          缺失时会退回用群名称 / 发送人名称代替并在预览中提示。
+        </div>
+        <div class="tpl-btns">
+          <a class="btn sm primary" href="/api/import/template?format=csv" download>下载 CSV 模板</a>
+          <a class="btn sm" href="/api/import/template?format=json" download>下载 JSON 模板</a>
+          <a class="btn sm" href="/api/import/template?format=txt" download>下载 TXT 模板</a>
+        </div>
+      </div>
+      <div class="drop" id="dropZone">
+        <input type="file" id="fileInput" accept=".txt,.csv,.tsv,.json,.jsonl,.log" hidden>
+        <div class="drop-icon">＋</div>
+        <div class="drop-title">点击选择文件，或把聊天记录文件拖到这里</div>
+        <div class="drop-sub">文件只在本机解析与入库，不上传任何外部服务；原始文件计算 SHA-256 留痕</div>
+      </div>
+      <div id="previewBox" class="preview hidden"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>第二步 · 已导入批次</h2>
+        <span class="hint">生成窗口 → 开始研判 → 查看线索</span>
+      </div>
+      <div class="ctrl-row">
+        <label>研判模型
+          <select id="providerSel"></select>
+        </label>
+        <label class="chk"><input type="checkbox" id="forceChk"> 强制重跑已研判窗口</label>
+        <span class="hint" id="mockHint"></span>
+      </div>
+      <div id="jobBar" class="jobbar hidden"></div>
+      <div id="batchesBox"></div>
+      <div id="groupPanel" class="gpanel hidden"></div>
+    </div>
+  </section>
+
+  <!-- ============ 线索工作台 ============ -->
+  <section id="tab-lead" class="tab">
+    <div class="card">
+      <div class="ctrl-row wrap">
+        <label>批次 <select id="leadBatch"></select></label>
+        <label>标签 <select id="leadLabel"><option value="">全部标签</option></select></label>
+        <label>群组 <select id="leadGroup"><option value="">全部群组</option></select></label>
+        <label>所属区域 <select id="leadRegion"><option value="">全部区域</option></select></label>
+        <label>成员 <select id="leadUser"><option value="">全部成员</option></select></label>
+        <label>状态
+          <select id="leadReview">
+            <option value="">全部</option>
+            <option value="none">未审核</option>
+            <option value="confirmed">已确认线索</option>
+            <option value="false">已排除误报</option>
+            <option value="pending">待查</option>
+          </select>
+        </label>
+        <button class="btn" id="btnReloadFindings">刷新</button>
+        <button class="btn" id="btnExport">导出线索报告</button>
+      </div>
+      <div class="stats" id="leadStats"></div>
+    </div>
+
+    <div class="card" id="reportCard">
+      <div class="card-head">
+        <h2>人员研判</h2>
+        <span class="hint">选定群组下的某位成员，基于该成员在该群内的线索生成个人研判（不混入其他群组或其他成员）</span>
+        <button class="btn primary sm" id="btnUserReport" style="margin-left:auto">生成人员研判</button>
+      </div>
+      <div id="userReportBox" class="report-box muted">尚未选择群组与成员。</div>
+    </div>
+
+    <div id="findingsBox"></div>
+  </section>
+
+  <!-- ============ 原文检索 ============ -->
+  <section id="tab-search" class="tab">
+    <div class="card">
+      <div class="ctrl-row wrap">
+        <label>批次 <select id="searchBatch"></select></label>
+        <label>群组 <select id="searchGroup"><option value="">全部群组</option></select></label>
+        <label>成员 <select id="searchUser"><option value="">全部成员</option></select></label>
+        <label class="grow">关键词 <input type="text" id="searchQ" placeholder="如：垫付、跑分、银行卡号、13800000000"></label>
+        <button class="btn primary" id="btnSearch">查询原文</button>
+      </div>
+      <div class="hint" style="margin-top:6px">原文检索只查本地数据库，不调用模型；命中内容高亮显示，并按正则标出手机号、银行卡、虚拟币地址等实体。</div>
+    </div>
+    <div class="card" id="entityCard">
+      <div class="card-head"><h2>实体线索</h2><span class="hint">点击任意实体可直接检索原文</span></div>
+      <div id="entityBox" class="muted">加载中…</div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>消息结果</h2><span class="hint" id="searchStat"></span></div>
+      <div id="messagesBox" class="muted">输入关键词后查询，或直接查看全部消息。</div>
+      <div style="text-align:center;margin-top:10px"><button class="btn hidden" id="btnMoreMsgs">加载更多</button></div>
+    </div>
+  </section>
+
+  <!-- ============ 模型设置 ============ -->
+  <section id="tab-settings" class="tab">
+    <div class="card">
+      <div class="card-head"><h2>运行模式</h2></div>
+      <div class="ctrl-row">
+        <label class="chk"><input type="checkbox" id="setMock"> 演示模式（不调用真实模型，用关键词规则生成示例结果，仅用于先跑通流程）</label>
+      </div>
+      <div class="ctrl-row">
+        <label>当前使用的模型
+          <select id="setActive"></select>
+        </label>
+      </div>
+    </div>
+
+    <div id="providersBox"></div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>接入其他模型</h2>
+        <span class="hint">内置混元、通义千问；也可追加任意 OpenAI 兼容（/chat/completions）或 Anthropic 兼容（/messages）接口，保存后即可在研判时选用</span>
+      </div>
+      <div class="ctrl-row">
+        <label>快速预设 <select id="provPreset"></select></label>
+        <button class="btn sm primary" id="btnAddPreset">按预设添加</button>
+        <button class="btn sm" id="btnAddBlank">添加空白配置</button>
+        <span class="hint">添加后在下方卡片填写地址与模型名，再点“保存设置”。</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>窗口与并发参数</h2></div>
+      <div class="form-grid">
+        <label>每窗口字符上限 <input type="number" id="setWindowChars" min="600" max="12000" step="100"></label>
+        <label>沉默切分间隔（分钟） <input type="number" id="setGap" min="1" max="720"></label>
+        <label>并发请求数 <input type="number" id="setConcurrency" min="1" max="16"></label>
+        <label>max_tokens <input type="number" id="setMaxTokens" min="256" max="8192" step="128"></label>
+        <label>单次超时（秒） <input type="number" id="setTimeout" min="10" max="600"></label>
+        <label>temperature <input type="number" id="setTemperature" min="0" max="1" step="0.1"></label>
+      </div>
+      <div class="hint">窗口切分规则：按“群组ID + 用户ID”分别取该用户在本群的发言，累计字符超过上限或沉默超过间隔即切一段；每个窗口只含同一群内同一用户的消息，作为独立请求送给模型。</div>
+    </div>
+
+    <div class="card">
+      <div class="ctrl-row">
+        <button class="btn primary" id="btnSaveCfg">保存设置</button>
+        <button class="btn" id="btnTestCfg">测试连接（当前模型）</button>
+        <span id="testResult" class="hint"></span>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- 线索详情弹窗 -->
+<div class="overlay hidden" id="overlay">
+  <div class="modal" id="modal">
+    <div class="modal-head">
+      <div id="modalTitle"></div>
+      <button class="icon-btn" id="modalClose">×</button>
+    </div>
+    <div class="modal-body" id="modalBody"></div>
+  </div>
+</div>
+
+<div id="toastBox"></div>
+<script src="/assets/app.js"></script>
+</body>
+</html>
