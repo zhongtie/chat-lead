@@ -249,6 +249,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except Exception as e:
             traceback.print_exc()
+            store.log("服务器错误：%s", e)
             self._json({"error": "服务器错误：%s" % e}, 500)
 
     def do_POST(self):
@@ -260,6 +261,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         except Exception as e:
             traceback.print_exc()
+            store.log("服务器错误：%s", e)
             self._json({"error": "服务器错误：%s" % e}, 500)
 
     def _route_get(self):
@@ -313,11 +315,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/user-report":
             return self._json(self._api_get_user_report(int(qs("batch_id", "0") or 0), qs("group_id"), qs("user_id")))
         if path == "/api/export":
+            batch_id = int(qs("batch_id", "0") or 0)
             conn = store.connect()
             try:
-                html_text = build_export_html(conn, int(qs("batch_id", "0") or 0))
+                html_text = build_export_html(conn, batch_id)
             finally:
                 conn.close()
+            store.log("导出报告：批次 #%d", batch_id)
             return self._send(200, html_text, "text/html; charset=utf-8")
         self._json({"error": "接口不存在"}, 404)
 
@@ -346,11 +350,19 @@ class Handler(BaseHTTPRequestHandler):
                 provs = dict(cfg.get("providers") or {})
                 provs[prov] = config.norm_provider(prov, pc, provs.get(str(prov).strip().lower()))
                 cfg["providers"] = provs
-            return self._json(llm.ping(cfg, prov))
+            try:
+                res = llm.ping(cfg, prov)
+            except Exception as e:
+                store.log("模型连接测试失败：%s", e)
+                raise
+            store.log("模型连接测试成功：%s %dms 回复「%s」", res["provider"], res["ms"], res["reply"])
+            return self._json(res)
         if path == "/api/import/preview":
             data = self._raw_body()
             filename = qs("filename", "upload.txt")
             parsed = parsers.parse_file(filename, data)
+            store.log("导入预览：%s（%s 格式）解析 %d 条消息/%d 个群组，未识别 %d 行",
+                      filename, parsed["format"], parsed["total"], len(parsed["groups"]), parsed["bad_lines"])
             return self._json({
                 "format": parsed["format"], "total": parsed["total"], "groups": parsed["groups"],
                 "speaker_pairs": parsed["speaker_pairs"],
@@ -396,8 +408,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if path == "/api/user-report":
             body = self._json_body()
-            rep = pipeline.build_user_report(int(body.get("batch_id") or 0), str(body.get("group_id") or ""),
-                                             str(body.get("user_id") or ""), body.get("provider"))
+            bid = int(body.get("batch_id") or 0)
+            gid = str(body.get("group_id") or "")
+            uid = str(body.get("user_id") or "")
+            rep = pipeline.build_user_report(bid, gid, uid, body.get("provider"))
+            store.log("人员研判：批次 #%d 群 %s 用户 %s 生成完成", bid, gid, uid)
             return self._json({"ok": True, "report": rep})
         self._json({"error": "接口不存在"}, 404)
 
@@ -452,6 +467,8 @@ class Handler(BaseHTTPRequestHandler):
                   json.dumps(entities.extract(r["content"]), ensure_ascii=False))
                  for i, r in enumerate(parsed["rows"], 1)))
             conn.commit()
+            store.log("导入入库：批次 #%d「%s」%d 条消息/%d 个群组（源文件 %s）",
+                      batch_id, name, parsed["total"], len(parsed["groups"]), os.path.basename(filename))
             return batch_id
         finally:
             conn.close()
@@ -497,6 +514,7 @@ class Handler(BaseHTTPRequestHandler):
                 conn.execute("delete from %s where batch_id=?" % t, (batch_id,))
             conn.execute("delete from batches where id=?", (batch_id,))
             conn.commit()
+            store.log("删除批次：#%d「%s」，连带消息/窗口/线索/人员研判/任务记录", batch_id, b["name"])
             return {"ok": True, "id": batch_id, "name": b["name"]}
         finally:
             conn.close()
@@ -773,6 +791,7 @@ def main():
         print("当前仅本机可访问；如需内网其他机器访问，请加参数 --host 0.0.0.0（或双击 start-intranet.bat）。")
     print("演示模式：%s（在页面“设置”里切换，或修改 config.json）" % ("开启" if config.load().get("mock") else "关闭"))
     print("数据文件：%s" % config.DB_PATH)
+    print("日志文件：%s" % store.LOG_PATH)
     print("按 Ctrl+C 停止服务。")
     try:
         srv.serve_forever()

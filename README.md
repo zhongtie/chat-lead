@@ -37,7 +37,7 @@ chat-lead/
 python app/server.py --port 8765
 ```
 
-浏览器打开 `http://127.0.0.1:8765` 。Windows 下也可双击 `start.bat`（仅本机访问）。
+浏览器打开 `http://127.0.0.1:8765` 。Windows 下也可双击 `start.bat`（仅本机访问）。导入、生成窗口、研判、人员研判、删除批次、模型连接测试等任务的执行过程会实时打印在服务控制台，同时追加记录到 `data/app.log`。
 
 ## 内网部署
 

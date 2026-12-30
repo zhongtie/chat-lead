@@ -248,6 +248,7 @@ def build_windows(batch_id, cfg=None):
                      wm[0]["id"], wm[-1]["id"], json.dumps([m["id"] for m in wm]), len(wm), len(text), text))
                 created += 1
         conn.commit()
+        store.log("生成窗口：批次 #%d 新建 %d 个分析窗口（%d 个群组内用户）", batch_id, created, len(streams))
         return {"created": created, "streams": len(streams),
                 "message": "已按群组×用户生成 %d 个分析窗口（%d 个群组内用户）" % (created, len(streams))}
     finally:
@@ -519,12 +520,12 @@ _job_events = {}               # job_id -> threading.Event：停止指令的传�
 def _run_job(job_id, targets, provider, cfg, stop_event):
     def work(wid):
         if stop_event.is_set():
-            return None, "", True  # 已停止：还没开始的窗口不再研判
+            return wid, None, "", True  # 已停止：还没开始的窗口不再研判
         try:
             analyze_window(wid, provider, cfg)
-            return True, "", False
+            return wid, True, "", False
         except Exception as e:
-            return False, str(e)[:200], False
+            return wid, False, str(e)[:200], False
 
     total = len(targets)
     done, fails, last_err = 0, 0, ""
@@ -534,13 +535,15 @@ def _run_job(job_id, targets, provider, cfg, stop_event):
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(work, wid) for wid in targets]
             for fut in as_completed(futs):
-                ok, err, skipped = fut.result()
+                wid, ok, err, skipped = fut.result()
                 if skipped:
                     continue
                 done += 1
                 if not ok:
                     fails += 1
                     last_err = err
+                store.log("研判任务 #%d：%d/%d 窗口 #%d %s", job_id, done, total, wid,
+                          "失败：" + err if not ok else "完成")
                 conn = store.connect()
                 try:
                     conn.execute("update jobs set done=?, message=? where id=?",
@@ -565,6 +568,7 @@ def _run_job(job_id, targets, provider, cfg, stop_event):
             conn.commit()
         finally:
             conn.close()
+        store.log("研判任务 #%d 结束：%s", job_id, msg)
         with _job_lock:
             _job_events.pop(job_id, None)
 
@@ -601,6 +605,7 @@ def start_analysis(batch_id, provider=None, force=False):
             conn.commit()
     finally:
         conn.close()
+    store.log("开始研判：批次 #%d，%d 个窗口，%s", batch_id, len(targets), msg)
     threading.Thread(target=_run_job, args=(job_id, targets, provider, cfg, stop_event), daemon=True).start()
     return {"job_id": job_id, "total": len(targets), "message": "已开始研判"}
 
@@ -623,12 +628,14 @@ def stop_analysis(batch_id):
                 conn.execute("update jobs set status='stopped', message='服务中断，任务已终止', finished_at=? "
                              "where id=? and status='running'", (store.now(), job_id))
                 conn.commit()
+                store.log("停止指令：任务 #%d（批次 #%d）为中断残留，直接标记停止", job_id, batch_id)
                 return {"ok": True, "job_id": job_id, "message": "该任务已中断，已标记为停止"}
             ev.set()
         cur = conn.execute("update jobs set message='停止中…' where id=? and status='running'", (job_id,))
         conn.commit()
         if cur.rowcount == 0:
             return {"ok": True, "job_id": job_id, "message": "任务刚好已结束，无需停止"}
+        store.log("停止指令：批次 #%d 任务 #%d，进行中的窗口跑完即停", batch_id, job_id)
         return {"ok": True, "job_id": job_id, "message": "已发送停止指令：进行中的窗口跑完即停"}
     finally:
         conn.close()

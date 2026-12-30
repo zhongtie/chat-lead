@@ -122,6 +122,24 @@ def now():
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+LOG_PATH = os.path.join(config.DATA_DIR, "app.log")
+
+
+def log(msg, *args):
+    """执行过程日志：打印到后端控制台，同步以 O_APPEND 原子追加到日志文件。"""
+    line = "[%s] %s\n" % (now(), msg % args if args else msg)
+    print(line, end="", flush=True)
+    try:
+        os.makedirs(config.DATA_DIR, exist_ok=True)
+        fd = os.open(LOG_PATH, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
 def connect():
     os.makedirs(config.DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(config.DB_PATH, timeout=30)
