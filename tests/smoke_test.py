@@ -135,6 +135,18 @@ def main():
     assert fd["stats"]["total"] > 0
     assert all(f["group_id"] and f["user_id"] and f["sender"] for f in fd["items"])
 
+    # 合并视图：按 (group_id, user_id) 分组，与底层原始线索一致
+    assert "merged" in fd and isinstance(fd["merged"], list)
+    merged_pairs = [(g["group_id"], g["user_id"]) for g in fd["merged"]]
+    assert len(merged_pairs) == len(set(merged_pairs)), "merged 存在重复的 (group_id, user_id)"
+    assert sum(g["raw_count"] for g in fd["merged"]) == len(fd["items"])
+    for g in fd["merged"]:
+        assert g["labels"] == [c["label"] for c in g["clues"]], g["labels"]
+        for c in g["clues"]:
+            assert c["count"] == len(c["children"]), c
+            assert c["finding_ids"] == [x["id"] for x in c["children"]], c
+    print("merged findings ok: %d user groups / %d raw findings" % (len(fd["merged"]), len(fd["items"])))
+
     # 线索只落在真正有风险发言的群组：g004 的 u032 有线索，同一用户在正常群 g005 不应有线索
     by_pair = {}
     for f in fd["items"]:

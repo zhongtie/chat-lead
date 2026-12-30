@@ -12,6 +12,7 @@ const state = {
   preview: null,
   file: null,
   findings: [],
+  merged: [],
   groups: [],
   members: [],
   currentGroup: '',
@@ -471,6 +472,7 @@ async function loadFindings() {
   try {
     const data = await api('/api/findings?' + p.toString());
     state.findings = data.items || [];
+    state.merged = data.merged || [];
     renderStats(data.stats || {});
     updateLeadLabelOptions(data.labels_used || []);
     updateLeadRegionOptions(data.regions_used || []);
@@ -519,16 +521,52 @@ function findingCard(f) {
   return h;
 }
 
+function mergedClueCard(c) {
+  const ev = (c.evidence || [])[0];
+  let h = '<div class="mclue sev-' + esc(c.severity) + '">';
+  h += '<div class="fcard-top">' +
+    '<span class="badge ' + (c.severity === '高' ? 'red' : (c.severity === '中' ? 'amber' : 'gray')) + '">' + sevText(c.severity) + '</span>' +
+    '<span class="lab">' + esc(c.label) + '</span>' +
+    (c.sub_label ? '<span class="sub">' + esc(c.sub_label) + '</span>' : '') +
+    '<span class="conf">合并置信度 ' + Number(c.confidence || 0).toFixed(2) + ' · 合并 ' + (c.count || 0) + ' 条</span>' +
+    '<span class="spacer"></span>' +
+    (c.evidence_ok === 0 ? '<span class="badge amber">证据存疑</span> ' : '') + reviewBadge(c) +
+    '<span class="badge gray" title="生成该线索的模型">' + esc(c.model || '-') + '</span></div>';
+  h += '<div class="fsummary">' + esc(c.summary) + '</div>';
+  if (ev) {
+    h += '<div class="fquote"><span class="mid">#' + ev.msg_id + '</span><span class="who">' + esc(ev.sender || '') + '：</span>' +
+      esc(ev.quote) + (ev.fuzzy ? '<span class="fuzzy">近似引用</span>' : '<span class="ok">✓ 原文已核</span>') + '</div>';
+    if ((c.evidence || []).length > 1) h += '<div class="fwho">共 ' + c.evidence.length + ' 条证据</div>';
+  }
+  const children = c.children || [];
+  h += '<details class="rawchildren"><summary>原始线索 ' + children.length + ' 条（逐条复核）</summary>' +
+    children.map(findingCard).join('') + '</details>';
+  h += '</div>';
+  return h;
+}
+
+function userGroupCard(g) {
+  let h = '<div class="ugroup" data-gid="' + esc(g.group_id) + '" data-uid="' + esc(g.user_id) + '">';
+  h += '<div class="uhead">' +
+    '<div class="fwho">群组 <b>' + esc(g.group_name) + '</b> <span class="mono">' + esc(g.group_id) + '</span>　·　成员 <b>' + esc(g.sender) + '</b> <span class="mono">' + esc(g.user_id) + '</span></div>' +
+    '<div class="utags">' + (g.labels || []).map((x) => '<span class="badge blue">' + esc(x) + '</span>').join('') + '</div>' +
+    '<div class="uside">合并线索 ' + (g.clues || []).length + ' 条 / 原始 ' + (g.raw_count || 0) + ' 条 ' + reviewBadge({ review: g.review }) + '</div>' +
+    '</div>';
+  h += (g.clues || []).map(mergedClueCard).join('');
+  h += '</div>';
+  return h;
+}
+
 function renderFindings() {
   const box = $('#findingsBox');
-  if (!state.findings.length) {
+  if (!state.merged.length) {
     const hasFilter = $('#leadGroup').value || $('#leadLabel').value || $('#leadReview').value;
     box.innerHTML = '<div class="card"><div class="empty">' +
       (hasFilter ? '当前筛选条件下没有线索，试试切换筛选或刷新。' : '该批次还没有线索。请先到“数据导入”完成研判；若已研判仍未发现线索，说明未命中风险特征。') +
       '</div></div>';
     return;
   }
-  box.innerHTML = state.findings.map(findingCard).join('');
+  box.innerHTML = state.merged.map(userGroupCard).join('');
 }
 
 async function reviewFinding(id, review, note) {

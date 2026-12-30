@@ -147,6 +147,7 @@ table{border-collapse:collapse;width:100%%;font-size:13px}td,th{border:1px solid
             if not fs:
                 quiet.append("%s（%s）" % (sender, uid))
                 continue
+            clues = pipeline.merge_findings_by_label(fs)
             high_n = sum(1 for f in fs if f["severity"] == "高")
             ident = "用户ID：%s" % esc(uid)
             if m["phone"]:
@@ -154,8 +155,8 @@ table{border-collapse:collapse;width:100%%;font-size:13px}td,th{border:1px solid
             if m["region"]:
                 ident += " ｜ 所属区域：%s" % esc(m["region"])
             parts.append("<h3>成员：%s（%s）</h3>" % (esc(sender), ident))
-            parts.append("<p class='muted'>该用户在本群发言 %d 条（%s ~ %s），发现线索 %d 条（高危 %d 条）。</p>" % (
-                m["msgs"], esc((m["first_ts"] or "-")[:16]), esc((m["last_ts"] or "-")[:16]), len(fs), high_n))
+            parts.append("<p class='muted'>该用户在本群发言 %d 条（%s ~ %s），发现线索 %d 条（高危 %d 条，按标签合并为 %d 条）。</p>" % (
+                m["msgs"], esc((m["first_ts"] or "-")[:16]), esc((m["last_ts"] or "-")[:16]), len(fs), high_n, len(clues)))
             rep = conn.execute(
                 "select content, model, created_at from user_reports where batch_id=? and group_id=? and user_id=? "
                 "order by id desc limit 1", (batch_id, gid, uid)).fetchone()
@@ -173,23 +174,24 @@ table{border-collapse:collapse;width:100%%;font-size:13px}td,th{border:1px solid
                                      esc(str(r.get("evidence_strength", "-"))), esc(str(r.get("overview", ""))),
                                      esc(str(r.get("behavior", ""))),
                                      esc("；".join(str(x) for x in (r.get("next_steps") or [])))))
-            for f in fs:
+            for c in clues:
                 parts.append("<div class='card'><div><span class='tag'>%s</span><span class='sev-%s'>[%s]</span> <b>%s</b> "
-                             "<span class='muted'>置信度 %.2f</span></div>" % (
-                                 esc(f["label"]), esc(f["severity"]), esc(f["severity"]), esc(f["summary"]), f["confidence"]))
-                parts.append("<div style='margin-top:4px'>%s</div>" % esc(f["reason"]))
-                for e in f["evidence"]:
+                             "<span class='muted'>置信度 %.2f · 合并 %d 条窗口线索</span></div>" % (
+                                 esc(c["label"]), esc(c["severity"]), esc(c["severity"]), esc(c["summary"]),
+                                 c["confidence"], c["count"]))
+                parts.append("<div style='margin-top:4px'>%s</div>" % esc(c["reason"]))
+                for e in c["evidence"]:
                     parts.append("<blockquote>#%s　%s　<b>%s</b>：%s<span class='muted'>%s</span></blockquote>" % (
                         e.get("msg_id"), esc(str(e.get("time", ""))), esc(str(e.get("sender", ""))), esc(str(e.get("quote", ""))),
                         "（近似引用，需人工比对）" if e.get("fuzzy") else "（原文已核）"))
-                if not f["evidence_ok"]:
+                if not c["evidence_ok"]:
                     parts.append("<div class='note'>该线索的引用均为近似匹配，证据存疑，须人工核对原文后方可采信。</div>")
-                if f["legal_refs"]:
-                    parts.append("<div class='muted'>参考法条：%s</div>" % esc("；".join(f["legal_refs"])))
-                if f["next_steps"]:
-                    parts.append("<div class='muted'>核查建议：%s</div>" % esc("；".join(f["next_steps"])))
-                st = {"confirmed": "已确认", "false": "已排除", "pending": "待查"}.get(f["review"], "未审核")
-                parts.append("<div class='muted'>审核状态：%s %s</div>" % (esc(st), esc(f["review_note"])))
+                if c["legal_refs"]:
+                    parts.append("<div class='muted'>参考法条：%s</div>" % esc("；".join(c["legal_refs"])))
+                if c["next_steps"]:
+                    parts.append("<div class='muted'>核查建议：%s</div>" % esc("；".join(c["next_steps"])))
+                st = {"confirmed": "已确认", "false": "已排除", "pending": "待查"}.get(c["review"], "未审核")
+                parts.append("<div class='muted'>审核状态：%s %s</div>" % (esc(st), esc(c["review_note"])))
                 parts.append("</div>")
         if quiet:
             parts.append("<p class='muted'>本群其余成员未发现风险线索：%s</p>" % esc("、".join(quiet)))
@@ -599,6 +601,7 @@ class Handler(BaseHTTPRequestHandler):
                 " order by case severity when '高' then 0 when '中' then 1 else 2 end, confidence desc, id",
                 args).fetchall()
             items = [pipeline.finding_to_dict(r) for r in rows]
+            merged = pipeline.group_findings_by_user(items)
             # 统计只覆盖当前选定的群组/用户范围，避免跨群跨用户混合
             stat = conn.execute(
                 "select count(*) total, "
@@ -619,7 +622,7 @@ class Handler(BaseHTTPRequestHandler):
             regions_used = [r["region"] for r in regs]
         finally:
             conn.close()
-        return {"items": items, "stats": stats, "labels_used": labels_used, "regions_used": regions_used}
+        return {"items": items, "merged": merged, "stats": stats, "labels_used": labels_used, "regions_used": regions_used}
 
     def _api_finding_context(self, fid):
         conn = store.connect()

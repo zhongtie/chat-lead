@@ -218,6 +218,22 @@ select { padding-right: 26px; }
 .factions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .empty { text-align: center; color: var(--sub); padding: 36px 10px; font-size: 13px; }
 
+/* ---------------- 按用户合并的线索组 ---------------- */
+.ugroup { background: #f7f9fb; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 12px; }
+.ugroup .uhead { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.ugroup .uhead .fwho { margin: 0; }
+.ugroup .utags { display: flex; flex-wrap: wrap; gap: 4px; }
+.ugroup .uside { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--sub); }
+.mclue {
+  background: var(--card); border: 1px solid var(--line); border-left: 4px solid #9fb1c7;
+  border-radius: 8px; padding: 10px 12px; margin-bottom: 8px;
+}
+.mclue.sev-高 { border-left-color: var(--red); }
+.mclue.sev-中 { border-left-color: #cf8a1a; }
+.mclue.sev-低 { border-left-color: #7f97b5; }
+.mclue details { margin-top: 8px; }
+.mclue details > summary { cursor: pointer; font-size: 12px; color: var(--accent); }
+
 /* ---------------- 群体研判 ---------------- */
 .report-box { font-size: 13px; }
 .report-box h4 { margin: 10px 0 4px; font-size: 13px; color: var(--accent); }

@@ -239,8 +239,94 @@ def test_evidence_flag():
     print("evidence flag ok: 全近似=证据存疑、含原文逐字引用=证据成立")
 
 
+def test_window_split_rule():
+    """时间差单独可切窗；字数阈值默认 2048，超限前切。"""
+    msgs = [{"id": 1, "ts": "2025-03-01 09:00:00", "sender": "U", "content": "你好"},
+            {"id": 2, "ts": "2025-03-01 10:00:00", "sender": "U", "content": "在吗"}]
+    wins = pipeline._split_user_msgs(msgs, {"window_chars": 2048, "gap_minutes": 30})
+    assert len(wins) == 2, [len(w) for w in wins]
+    long_msgs = [{"id": i, "ts": "2025-03-01 09:%02d:00" % i, "sender": "U", "content": "a" * 600}
+                 for i in range(1, 5)]
+    wins = pipeline._split_user_msgs(long_msgs, {"window_chars": 2048, "gap_minutes": 30})
+    assert [len(w) for w in wins] == [3, 1], [len(w) for w in wins]
+    wins = pipeline._split_user_msgs(long_msgs, {})  # 缺省回退 2048
+    assert [len(w) for w in wins] == [3, 1], [len(w) for w in wins]
+    assert config.DEFAULTS["window_chars"] == 2048, config.DEFAULTS["window_chars"]
+    print("window split rule ok: 时间差单独切窗、默认 2048 字切窗")
+
+
+def test_merge_findings():
+    """同一 (群组,用户) 多条窗口线索按标签规则合并，证据去重排序、审核状态聚合。"""
+    base = {"group_id": "g1", "group_name": "群1", "user_id": "u1", "sender": "甲"}
+    f1 = dict(base, id=1, label="电信网络诈骗", sub_label="刷单", severity="中", confidence=0.6,
+              summary="摘要A", reason="原因A", elements={"phone": ["1"]},
+              evidence=[{"msg_id": 1, "quote": "甲引用", "fuzzy": True},
+                        {"msg_id": 2, "quote": "乙引用", "fuzzy": False}],
+              legal_refs=["法条1"], next_steps=["核查1"], roles=[{"name": "甲", "role": "引流"}],
+              review="confirmed", review_note="备注A", reviewed_at="2025-03-01 10:00:00",
+              model="m1", created_at="2025-03-01 09:00:00", evidence_ok=0)
+    f2 = dict(base, id=2, label="电信网络诈骗", sub_label="返利", severity="高", confidence=0.8,
+              summary="摘要B", reason="原因B", elements={"phone": ["2"]},
+              evidence=[{"msg_id": 2, "quote": "乙引用", "fuzzy": False}],
+              legal_refs=["法条2"], next_steps=[], roles=[],
+              review="pending", review_note="备注B", reviewed_at="2025-03-01 11:00:00",
+              model="m2", created_at="2025-03-01 11:00:00", evidence_ok=1)
+    f3 = dict(base, id=3, label="网络赌博", sub_label="赌博", severity="低", confidence=0.5,
+              summary="摘要C", reason="原因C", evidence=[{"msg_id": 4, "quote": "丙引用", "fuzzy": True}],
+              review="false", review_note="", model="m1", created_at="2025-03-01 12:00:00", evidence_ok=0)
+    f4 = dict(base, id=4, user_id="u2", sender="乙", label="电信网络诈骗", severity="中", confidence=0.7,
+              summary="摘要D", reason="原因D", evidence=[{"msg_id": 5, "quote": "丁引用", "fuzzy": False}],
+              review="", review_note="", model="m1", created_at="2025-03-01 12:00:00", evidence_ok=1)
+    groups = pipeline.group_findings_by_user([f1, f2, f3, f4])
+    assert len(groups) == 2, groups
+    u1, u2 = groups
+    assert (u1["group_id"], u1["user_id"]) == ("g1", "u1")
+    assert u1["raw_count"] == 3 and len(u1["clues"]) == 2
+    assert u1["labels"] == ["电信网络诈骗", "网络赌博"], u1["labels"]
+    assert u1["review"] == "pending", u1["review"]
+    c1, c2 = u1["clues"]
+    assert c1["severity"] == "高" and c1["confidence"] == 0.8, c1
+    assert [e["msg_id"] for e in c1["evidence"]] == [1, 2], c1["evidence"]
+    assert c1["evidence_ok"] == 1 and c1["review"] == "pending", c1
+    assert c1["count"] == 2 and c1["finding_ids"] == [1, 2], c1
+    assert c1["sub_label"] == "刷单、返利" and c1["summary"] == "摘要A；摘要B", c1
+    assert c1["review_note"] == "备注A；备注B" and c1["model"] == "m1、m2", c1
+    assert c2["evidence_ok"] == 0 and c2["review"] == "false" and c2["count"] == 1, c2
+    assert (u2["group_id"], u2["user_id"]) == ("g1", "u2") and u2["raw_count"] == 1
+    assert pipeline.group_findings_by_user([]) == []
+    print("merge findings ok: 按标签合并、证据去重排序、审核状态聚合")
+
+
+def test_export_merged_clues():
+    tmp, old, conn, bid = _fresh_db()
+    try:
+        def ins(summary, msg_id, quote, review):
+            conn.execute(
+                "insert into findings(batch_id, group_id, group_name, user_id, sender, label, severity, confidence, "
+                "summary, reason, evidence, evidence_ok, review) values(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (bid, "g1", "G", "u1", "U", "电信网络诈骗", "高", 0.8, summary, "理由",
+                 json.dumps([{"msg_id": msg_id, "quote": quote, "time": "2025-03-01 07:00:00",
+                              "sender": "U", "fuzzy": False}], ensure_ascii=False), 1, review))
+        ins("合并摘要甲", 1, "今天有刷单任务", "confirmed")
+        ins("合并摘要乙", 2, "垫付 98 元立返 128 元", "false")
+        conn.commit()
+        html_text = server.build_export_html(conn, bid)
+        assert "按标签合并为 1 条" in html_text, html_text[:400]
+        assert "合并 2 条窗口线索" in html_text
+        assert "今天有刷单任务" in html_text and "垫付 98 元立返 128 元" in html_text
+        assert html_text.count("合并摘要甲；合并摘要乙") == 1, "合并后的摘要应只出现一次"
+    finally:
+        conn.close()
+        config.DATA_DIR, config.DB_PATH, config.CONFIG_PATH = old
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("export merged clues ok: 导出按标签合并并保留全部证据")
+
+
 if __name__ == "__main__":
     test_window_membership()
+    test_window_split_rule()
+    test_merge_findings()
+    test_export_merged_clues()
     test_api_key_origin_policy()
     test_parse_table_variants()
     test_evidence_flag()

@@ -25,7 +25,7 @@ DEFAULTS = {
     "mock": True,
     "active": "hy",
     "concurrency": 4,
-    "window_chars": 2600,
+    "window_chars": 2048,
     "gap_minutes": 30,
     "temperature": 0,
     "max_tokens": 3000,
@@ -172,7 +172,7 @@ def save(partial):
     # 限制数值范围，避免前端传入非法值
     merged["mock"] = bool(merged.get("mock"))
     merged["concurrency"] = max(1, min(16, int(merged.get("concurrency") or 4)))
-    merged["window_chars"] = max(600, min(12000, int(merged.get("window_chars") or 2600)))
+    merged["window_chars"] = max(600, min(12000, int(merged.get("window_chars") or 2048)))
     merged["gap_minutes"] = max(1, min(720, int(merged.get("gap_minutes") or 30)))
     merged["max_tokens"] = max(256, min(8192, int(merged.get("max_tokens") or 3000)))
     merged["timeout"] = max(10, min(600, int(merged.get("timeout") or 120)))

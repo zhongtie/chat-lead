@@ -170,6 +170,130 @@ def finding_to_dict(r):
     }
 
 
+# ---------------------------------------------------------------- 线索合并
+
+SEVERITY_RANK = {"高": 0, "中": 1, "低": 2}
+_SEVERITY_BY_RANK = {0: "高", 1: "中", 2: "低"}
+
+
+def _dedup(seq):
+    """去空、保序去重。"""
+    out = []
+    for x in seq or []:
+        if x in (None, ""):
+            continue
+        x = str(x)
+        if x not in out:
+            out.append(x)
+    return out
+
+
+def _agg_review(fs):
+    """聚合审阅状态：全空→''；全 confirmed/false→对应值；其余（混合或部分未审）→pending。"""
+    if not fs:
+        return ""
+    rs = [f.get("review") or "" for f in fs]
+    if all(r == "" for r in rs):
+        return ""
+    if all(r == "confirmed" for r in rs):
+        return "confirmed"
+    if all(r == "false" for r in rs):
+        return "false"
+    return "pending"
+
+
+def _evidence_sort_key(e):
+    mid = e.get("msg_id") if isinstance(e, dict) else None
+    if mid is None:
+        return (1, 0, 0)
+    try:
+        return (0, 0, int(mid))
+    except (TypeError, ValueError):
+        return (0, 1, str(mid))
+
+
+def merge_findings_by_label(fs):
+    """同一 (group_id, user_id) 的原始线索 dict 列表 → 按 label 合并的线索列表。"""
+    buckets = OrderedDict()
+    for f in fs or []:
+        if not isinstance(f, dict):
+            continue
+        label = f.get("label") or ""
+        buckets.setdefault(label, []).append(f)
+    out = []
+    for label, bucket in buckets.items():
+        first = bucket[0]
+        sev_rank = min(SEVERITY_RANK.get(f.get("severity") or "", 1) for f in bucket)
+        ev_seen = {}
+        for f in bucket:
+            for e in f.get("evidence") or []:
+                mid = e.get("msg_id") if isinstance(e, dict) else None
+                if mid not in ev_seen:
+                    ev_seen[mid] = e
+        evidence = sorted(ev_seen.values(), key=_evidence_sort_key)
+        evidence_ok = 0 if evidence and all(
+            isinstance(e, dict) and e.get("fuzzy") for e in evidence) else 1
+        role_seen = set()
+        roles = []
+        for f in bucket:
+            for r in f.get("roles") or []:
+                key = (r.get("name"), r.get("role")) if isinstance(r, dict) else r
+                if key not in role_seen:
+                    role_seen.add(key)
+                    roles.append(r)
+        out.append({
+            "label": label,
+            "sub_label": "、".join(_dedup(f.get("sub_label") for f in bucket)),
+            "severity": _SEVERITY_BY_RANK[sev_rank],
+            "confidence": max(float(f.get("confidence") or 0) for f in bucket),
+            "summary": "；".join(_dedup(f.get("summary") for f in bucket)),
+            "reason": "；".join(_dedup(f.get("reason") for f in bucket)),
+            "elements": first.get("elements") if isinstance(first.get("elements"), dict) else {},
+            "evidence": evidence,
+            "evidence_ok": evidence_ok,
+            "legal_refs": _dedup(x for f in bucket for x in (f.get("legal_refs") or [])),
+            "next_steps": _dedup(x for f in bucket for x in (f.get("next_steps") or [])),
+            "roles": roles,
+            "review": _agg_review(bucket),
+            "review_note": "；".join(_dedup(f.get("review_note") for f in bucket)),
+            "reviewed_at": max((str(f.get("reviewed_at") or "") for f in bucket), default=""),
+            "model": "、".join(_dedup(f.get("model") for f in bucket)),
+            "created_at": max((str(f.get("created_at") or "") for f in bucket), default=""),
+            "finding_ids": [f.get("id") for f in bucket],
+            "count": len(bucket),
+            "children": list(bucket),
+        })
+    return out
+
+
+def group_findings_by_user(fs):
+    """原始线索 dict 列表 → 按 (group_id, user_id) 分组并合并的用户组列表。"""
+    if not fs:
+        return []
+    buckets = OrderedDict()
+    for f in fs:
+        if not isinstance(f, dict):
+            continue
+        key = (f.get("group_id") or "", f.get("user_id") or "")
+        buckets.setdefault(key, []).append(f)
+    out = []
+    for (gid, uid), bucket in buckets.items():
+        clues = merge_findings_by_label(bucket)
+        group_name = next((f.get("group_name") for f in bucket if f.get("group_name")), "")
+        sender = next((f.get("sender") for f in bucket if f.get("sender")), "")
+        out.append({
+            "group_id": gid,
+            "group_name": group_name or "",
+            "user_id": uid,
+            "sender": sender or "",
+            "labels": [c["label"] for c in clues],
+            "review": _agg_review(bucket),
+            "raw_count": len(bucket),
+            "clues": clues,
+        })
+    return out
+
+
 # ---------------------------------------------------------------- 切窗口
 
 def _render_window(meta, msgs):
@@ -187,14 +311,14 @@ def _render_window(meta, msgs):
 
 
 def _split_user_msgs(msgs, cfg):
-    limit = int(cfg.get("window_chars") or 2600)
+    limit = int(cfg.get("window_chars") or 2048)
     gap = int(cfg.get("gap_minutes") or 30) * 60
     wins, cur, chars, prev_dt = [], [], 0, None
     for m in msgs:
         dt = _parse_dt(m["ts"])
         line_len = min(len(m["content"] or "") + 40, 540)
         too_long = cur and chars + line_len > limit
-        big_gap = cur and dt and prev_dt and (dt - prev_dt).total_seconds() > gap and chars > 300
+        big_gap = cur and dt and prev_dt and (dt - prev_dt).total_seconds() > gap
         if too_long or big_gap:
             wins.append(cur)
             cur, chars = [], 0
