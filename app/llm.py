@@ -229,7 +229,7 @@ def chat(messages, cfg, provider=None, temperature=None, max_tokens=None, trace=
         except (ValueError, KeyError, IndexError, TypeError) as e:
             last_err = "响应解析失败：%s | %s" % (e, raw[:200])
             break
-    raise LLMError(last_err or "模型调用失败")
+    raise LLMError("%s（模型 %s：%s）" % (last_err or "模型调用失败", prov_name, url))
 
 
 def ping(cfg, provider=None):

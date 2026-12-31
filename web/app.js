@@ -92,14 +92,15 @@ function renderModeBadge() {
   }
 }
 
-function renderProviderSel() {
+function renderProviderSel(prefer) {
   const sel = $('#providerSel');
   if (!sel || !state.cfg) return;
-  const cur = sel.value;
+  const cur = prefer || sel.value;
+  const keys = Object.keys(state.cfg.providers);
   sel.innerHTML = Object.entries(state.cfg.providers).map(([k, p]) =>
     '<option value="' + k + '">' + esc(p.label || k) + '（' + esc(p.model || '未设置模型') + '）</option>').join('');
-  if (cur) sel.value = cur;
-  if (!sel.value) sel.value = state.cfg.active;
+  // 首次渲染或当前选择已不存在时默认选中设置里的 active；显式传入 prefer（如保存设置后）则优先用它
+  sel.value = (cur && keys.includes(cur)) ? cur : (keys.includes(state.cfg.active) ? state.cfg.active : (keys[0] || ''));
   sel.disabled = !!state.cfg.mock;
   $('#mockHint').textContent = state.cfg.mock ? '演示模式：直接点“开始研判”，用关键词规则出示例结果，不调用模型。' : '';
 }
@@ -1157,7 +1158,7 @@ async function saveSettings() {
   try {
     const r = await post('/api/config', body);
     state.cfg = r.config;
-    renderModeBadge(); renderProviderSel(); renderSettings();
+    renderModeBadge(); renderProviderSel(state.cfg.active); renderSettings();
     toast('设置已保存', 'ok');
   } catch (e) { toast(e.message, 'err'); }
 }
