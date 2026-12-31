@@ -238,7 +238,7 @@ async function openWindows(id) {
     state.winBatchId = id;
     if (!data.total_windows) { toast('该批次还没有生成分析窗口', 'warn'); panel.classList.add('hidden'); return; }
     let h = '<h3>窗口划分 · 批次 ' + esc(data.batch_name || ('#' + id)) +
-      ' <span class="hint">窗口字符上限 ' + data.window_chars + '（可在“模型设置”调整）· 共 ' + data.total_windows +
+      ' <span class="hint">单群聊窗口字符数 ' + data.window_chars + '（可在“数据导入”调整）· 共 ' + data.total_windows +
       ' 个窗口；按群组划分，整群不足一窗则归并一窗，超限按最小所需窗口数平均切分</span></h3>' +
       '<div style="margin:0 0 6px"><button class="btn sm" data-wact="rebuild">按当前参数重新生成窗口</button></div>';
     for (const g of data.groups) {
@@ -1148,6 +1148,19 @@ function bindEvents() {
     $('#searchQ').value = b.dataset.ent;
     runSearch(true);
   });
+
+  const saveWinRule = async () => {
+    const wc = Number($('#setWindowChars').value);
+    const cc = Number($('#setConcurrency').value);
+    try {
+      const r = await post('/api/config', { window_chars: wc, concurrency: cc });
+      state.cfg = r.config;
+      renderSettings();
+      toast('窗口规则已保存：单群聊窗口字符数 ' + r.config.window_chars + '，全局并发模型请求数 ' + r.config.concurrency, 'ok');
+    } catch (e) { toast(e.message, 'err'); renderSettings(); }
+  };
+  $('#setWindowChars').addEventListener('change', saveWinRule);
+  $('#setConcurrency').addEventListener('change', saveWinRule);
 
   $('#btnSaveCfg').addEventListener('click', saveSettings);
   $('#btnTestCfg').addEventListener('click', testConnection);

@@ -64,6 +64,11 @@
         <label class="chk"><input type="checkbox" id="forceChk"> 强制重跑已研判窗口</label>
         <span class="hint" id="mockHint"></span>
       </div>
+      <div class="ctrl-row">
+        <label>单群聊窗口字符数 <input type="number" id="setWindowChars" min="600" max="12000" step="100"></label>
+        <label>全局并发模型请求数 <input type="number" id="setConcurrency" min="1" max="16"></label>
+        <span class="hint">修改后立即生效。单群聊窗口字符数：单个群聊切分窗口的字数上限，用于“生成窗口 / 重新生成窗口”；全局并发模型请求数：同一时刻所有模型请求（窗口研判、人员研判、连接测试）的并发上限。</span>
+      </div>
       <div id="jobBar" class="jobbar hidden"></div>
       <div id="batchesBox"></div>
       <div id="groupPanel" class="gpanel hidden"></div>
@@ -160,15 +165,13 @@
     </div>
 
     <div class="card">
-      <div class="card-head"><h2>窗口与并发参数</h2></div>
+      <div class="card-head"><h2>模型调用参数</h2></div>
       <div class="form-grid">
-        <label>每窗口字符上限 <input type="number" id="setWindowChars" min="600" max="12000" step="100"></label>
-        <label>并发请求数 <input type="number" id="setConcurrency" min="1" max="16"></label>
         <label>max_tokens <input type="number" id="setMaxTokens" min="256" max="8192" step="128"></label>
         <label>单次超时（秒） <input type="number" id="setTimeout" min="10" max="600"></label>
         <label>temperature <input type="number" id="setTemperature" min="0" max="1" step="0.1"></label>
       </div>
-      <div class="hint">窗口切分规则：按“群组ID + 用户ID”分别取该用户在本群的发言，累计字符超过上限或沉默超过间隔即切一段；每个窗口只含同一群内同一用户的消息，作为独立请求送给模型。</div>
+      <div class="hint">窗口切分规则（按群组划分）与全局并发模型请求数在“数据导入”页设置，修改后即时生效。</div>
     </div>
 
     <div class="card">

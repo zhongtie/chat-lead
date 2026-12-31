@@ -8,18 +8,62 @@
 """
 import json
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 
 
 class LLMError(Exception):
     pass
 
 
+# 全局并发模型请求上限：同一时刻所有模型请求（窗口研判、人员研判、连接测试）共享 cfg["concurrency"] 个槽位。
+_conc_cond = threading.Condition()
+_conc_active = 0
+
+
+@contextmanager
+def _concurrency_slot(cfg):
+    global _conc_active
+    limit = max(1, min(16, int(cfg.get("concurrency") or 4)))
+    with _conc_cond:
+        while _conc_active >= limit:
+            _conc_cond.wait()
+        _conc_active += 1
+    try:
+        yield
+    finally:
+        with _conc_cond:
+            _conc_active -= 1
+            _conc_cond.notify_all()
+
+
 class LLMEmptyContent(LLMError):
     """200 正常返回但正文为空，网关偶发，可重试的瞬态。"""
     pass
+
+
+class LLMTruncated(LLMError):
+    """模型输出达到 max_tokens 上限被截断（finish_reason=length / stop_reason=max_tokens）。"""
+    def __init__(self, message, usage=None):
+        super().__init__(message)
+        self.usage = usage or {}
+
+
+def _extract_usage(usage):
+    """统一提取输入/输出 token（兼容 OpenAI 的 prompt/completion_tokens 与 Anthropic 的 input/output_tokens）。"""
+    if not isinstance(usage, dict):
+        return {}
+    out = {}
+    inp = usage.get("prompt_tokens", usage.get("input_tokens"))
+    if isinstance(inp, (int, float)) and not isinstance(inp, bool):
+        out["input_tokens"] = int(inp)
+    out_tok = usage.get("completion_tokens", usage.get("output_tokens"))
+    if isinstance(out_tok, (int, float)) and not isinstance(out_tok, bool):
+        out["output_tokens"] = int(out_tok)
+    return out
 
 
 def _base(base_url):
@@ -73,30 +117,38 @@ def _parse_response(raw, style):
         if isinstance(err, dict):
             err = err.get("message") or err.get("msg") or err
         raise LLMError("接口返回错误：%s" % str(err)[:300])
+    usage = _extract_usage(data.get("usage") if isinstance(data, dict) else None)
     if style == "anthropic":
         blocks = data.get("content") if isinstance(data, dict) else None
         if isinstance(blocks, list):
             text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+            if str(data.get("stop_reason") or "").lower() == "max_tokens":
+                raise LLMTruncated(
+                    "模型输出达到 max_tokens 上限被截断（stop_reason=max_tokens），请减小单群聊窗口字符数或调大 max_tokens", usage)
             if not text.strip():
                 raise LLMEmptyContent("模型返回空内容")
-            return text
+            return text, usage
         raise LLMError("响应缺少 content 字段：%s" % raw[:200])
     choices = data.get("choices") if isinstance(data, dict) else None
     if choices:
-        msg = choices[0].get("message") or {}
+        ch = choices[0] or {}
+        if str(ch.get("finish_reason") or "").lower() == "length":
+            raise LLMTruncated(
+                "模型输出达到 max_tokens 上限被截断（finish_reason=length），请减小单群聊窗口字符数或调大 max_tokens", usage)
+        msg = ch.get("message") or {}
         content = msg.get("content")
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         if isinstance(content, (dict, list)):
             # 少数网关会直接返回 JSON 对象而不是字符串
-            return json.dumps(content, ensure_ascii=False)
+            return json.dumps(content, ensure_ascii=False), usage
         if not content:
             raise LLMEmptyContent("模型返回空内容")
-        return content
+        return content, usage
     raise LLMError("响应缺少 choices 字段：%s" % raw[:200])
 
 
-def chat(messages, cfg, provider=None, temperature=None, max_tokens=None):
+def chat(messages, cfg, provider=None, temperature=None, max_tokens=None, usage=None):
     prov_name = provider or cfg.get("active") or "hy"
     prov = (cfg.get("providers") or {}).get(prov_name)
     if not prov:
@@ -118,9 +170,15 @@ def chat(messages, cfg, provider=None, temperature=None, max_tokens=None):
         raw = ""
         try:
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-            return _parse_response(raw, style)
+            with _concurrency_slot(cfg):
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    raw = resp.read().decode("utf-8", "replace")
+            if usage is not None:
+                usage.clear()
+            text, u = _parse_response(raw, style)
+            if usage is not None:
+                usage.update(u)
+            return text
         except urllib.error.HTTPError as e:
             detail = ""
             try:
@@ -140,6 +198,9 @@ def chat(messages, cfg, provider=None, temperature=None, max_tokens=None):
                 time.sleep(2 ** attempt)
                 continue
         except LLMError as e:
+            if isinstance(e, LLMTruncated) and usage is not None:
+                usage.clear()
+                usage.update(e.usage)
             last_err = str(e)
             break
         except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as e:

@@ -613,7 +613,23 @@ def window_messages(conn, win):
     return [by_id[i] for i in ids if i in by_id]
 
 
-def analyze_window(win_id, provider, cfg):
+def _add_usage(dst, src):
+    for k, v in (src or {}).items():
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            dst[k] = dst.get(k, 0) + int(v)
+
+
+def _fmt_usage(usage):
+    parts = []
+    if usage.get("input_tokens") is not None:
+        parts.append("输入 %d tokens" % usage["input_tokens"])
+    if usage.get("output_tokens") is not None:
+        parts.append("输出 %d tokens" % usage["output_tokens"])
+    return ("（%s）" % "，".join(parts)) if parts else ""
+
+
+def analyze_window(win_id, provider, cfg, usage_out=None):
+    usage = {}
     conn = store.connect()
     try:
         win = conn.execute("select * from windows where id=?", (win_id,)).fetchone()
@@ -634,7 +650,11 @@ def analyze_window(win_id, provider, cfg):
                 {"role": "system", "content": prompts.SYSTEM_PROMPT},
                 {"role": "user", "content": prompts.build_window_prompt(dict(win), msgs, taxonomy)},
             ]
-            text = llm.chat(messages, cfg, prov)
+            u = {}
+            try:
+                text = llm.chat(messages, cfg, prov, usage=u)
+            finally:
+                _add_usage(usage, u)  # 失败/截断时也保留已发生的 token 用量，供日志分析
             try:
                 result = extract_json(text)
             except Exception:
@@ -642,7 +662,11 @@ def analyze_window(win_id, provider, cfg):
                     {"role": "assistant", "content": (text or "")[:1500]},
                     {"role": "user", "content": "上面的输出不是合法 JSON。请只输出一个符合要求的 JSON 对象，不要输出任何其它文字。"},
                 ]
-                result = extract_json(llm.chat(retry, cfg, prov))
+                u = {}
+                try:
+                    result = extract_json(llm.chat(retry, cfg, prov, usage=u))
+                finally:
+                    _add_usage(usage, u)
             if not isinstance(result, dict):
                 raise ValueError("模型返回的不是 JSON 对象")
         raw = result.get("findings")
@@ -681,6 +705,9 @@ def analyze_window(win_id, provider, cfg):
             pass
         raise
     finally:
+        if usage_out is not None:
+            usage_out.clear()
+            usage_out.update(usage)
         conn.close()
 
 
@@ -691,12 +718,13 @@ _job_events = {}               # job_id -> threading.Event：停止指令的传�
 def _run_job(job_id, targets, provider, cfg, stop_event):
     def work(wid):
         if stop_event.is_set():
-            return wid, None, "", True  # 已停止：还没开始的窗口不再研判
+            return wid, None, "", True, {}  # 已停止：还没开始的窗口不再研判
+        usage = {}
         try:
-            analyze_window(wid, provider, cfg)
-            return wid, True, "", False
+            analyze_window(wid, provider, cfg, usage)
+            return wid, True, "", False, usage
         except Exception as e:
-            return wid, False, str(e)[:200], False
+            return wid, False, str(e)[:200], False, usage
 
     total = len(targets)
     done, fails, last_err = 0, 0, ""
@@ -706,15 +734,15 @@ def _run_job(job_id, targets, provider, cfg, stop_event):
         with ThreadPoolExecutor(max_workers=workers) as ex:
             futs = [ex.submit(work, wid) for wid in targets]
             for fut in as_completed(futs):
-                wid, ok, err, skipped = fut.result()
+                wid, ok, err, skipped, usage = fut.result()
                 if skipped:
                     continue
                 done += 1
                 if not ok:
                     fails += 1
                     last_err = err
-                store.log("研判任务 #%d：%d/%d 窗口 #%d %s", job_id, done, total, wid,
-                          "失败：" + err if not ok else "完成")
+                store.log("研判任务 #%d：%d/%d 窗口 #%d %s%s", job_id, done, total, wid,
+                          "失败：" + err if not ok else "完成", _fmt_usage(usage))
                 conn = store.connect()
                 try:
                     conn.execute("update jobs set done=?, message=? where id=?",
