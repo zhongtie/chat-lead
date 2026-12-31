@@ -628,6 +628,17 @@ def _fmt_usage(usage):
     return ("（%s）" % "，".join(parts)) if parts else ""
 
 
+def _log_window_reply(win_id, trace):
+    """把模型返回的完整输出（含推理模型的思考内容）与输入/输出 token 数量写入执行日志。"""
+    tok = _fmt_usage(trace)
+    if trace.get("reasoning"):
+        store.log("窗口 #%d 模型思考过程%s：\n%s", win_id, tok, trace["reasoning"])
+    if trace.get("content"):
+        store.log("窗口 #%d 模型输出%s：\n%s", win_id, tok, trace["content"])
+    elif trace:
+        store.log("窗口 #%d 模型输出为空%s", win_id, tok)
+
+
 def analyze_window(win_id, provider, cfg, usage_out=None):
     usage = {}
     conn = store.connect()
@@ -652,9 +663,10 @@ def analyze_window(win_id, provider, cfg, usage_out=None):
             ]
             u = {}
             try:
-                text = llm.chat(messages, cfg, prov, usage=u)
+                text = llm.chat(messages, cfg, prov, trace=u)
             finally:
                 _add_usage(usage, u)  # 失败/截断时也保留已发生的 token 用量，供日志分析
+                _log_window_reply(win_id, u)
             try:
                 result = extract_json(text)
             except Exception:
@@ -664,9 +676,10 @@ def analyze_window(win_id, provider, cfg, usage_out=None):
                 ]
                 u = {}
                 try:
-                    result = extract_json(llm.chat(retry, cfg, prov, usage=u))
+                    result = extract_json(llm.chat(retry, cfg, prov, trace=u))
                 finally:
                     _add_usage(usage, u)
+                    _log_window_reply(win_id, u)
             if not isinstance(result, dict):
                 raise ValueError("模型返回的不是 JSON 对象")
         raw = result.get("findings")

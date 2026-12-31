@@ -42,14 +42,25 @@ def _concurrency_slot(cfg):
 
 class LLMEmptyContent(LLMError):
     """200 正常返回但正文为空，网关偶发，可重试的瞬态。"""
-    pass
+    def __init__(self, message, trace=None):
+        super().__init__(message)
+        self.trace = trace or {}
 
 
 class LLMTruncated(LLMError):
     """模型输出达到 max_tokens 上限被截断（finish_reason=length / stop_reason=max_tokens）。"""
-    def __init__(self, message, usage=None):
+    def __init__(self, message, trace=None):
         super().__init__(message)
-        self.usage = usage or {}
+        self.trace = trace or {}
+
+
+def _build_trace(usage, text, reasoning=""):
+    """整理一次模型调用的可观测信息：token 用量 + 输出正文 + 推理内容（如有）。"""
+    info = dict(usage)
+    info["content"] = text or ""
+    if isinstance(reasoning, str) and reasoning.strip():
+        info["reasoning"] = reasoning
+    return info
 
 
 def _extract_usage(usage):
@@ -122,33 +133,37 @@ def _parse_response(raw, style):
         blocks = data.get("content") if isinstance(data, dict) else None
         if isinstance(blocks, list):
             text = "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+            reasoning = "".join(b.get("thinking", "") for b in blocks if isinstance(b, dict) and b.get("type") == "thinking")
+            trace = _build_trace(usage, text, reasoning)
             if str(data.get("stop_reason") or "").lower() == "max_tokens":
                 raise LLMTruncated(
-                    "模型输出达到 max_tokens 上限被截断（stop_reason=max_tokens），请减小单群聊窗口字符数或调大 max_tokens", usage)
+                    "模型输出达到 max_tokens 上限被截断（stop_reason=max_tokens），请减小单群聊窗口字符数或调大 max_tokens", trace)
             if not text.strip():
-                raise LLMEmptyContent("模型返回空内容")
-            return text, usage
+                raise LLMEmptyContent("模型返回空内容", trace)
+            return text, trace
         raise LLMError("响应缺少 content 字段：%s" % raw[:200])
     choices = data.get("choices") if isinstance(data, dict) else None
     if choices:
         ch = choices[0] or {}
-        if str(ch.get("finish_reason") or "").lower() == "length":
-            raise LLMTruncated(
-                "模型输出达到 max_tokens 上限被截断（finish_reason=length），请减小单群聊窗口字符数或调大 max_tokens", usage)
         msg = ch.get("message") or {}
         content = msg.get("content")
         if isinstance(content, list):
             content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
         if isinstance(content, (dict, list)):
             # 少数网关会直接返回 JSON 对象而不是字符串
-            return json.dumps(content, ensure_ascii=False), usage
-        if not content:
-            raise LLMEmptyContent("模型返回空内容")
-        return content, usage
+            content = json.dumps(content, ensure_ascii=False)
+        text = content or ""
+        trace = _build_trace(usage, text, msg.get("reasoning_content") or msg.get("reasoning") or "")
+        if str(ch.get("finish_reason") or "").lower() == "length":
+            raise LLMTruncated(
+                "模型输出达到 max_tokens 上限被截断（finish_reason=length），请减小单群聊窗口字符数或调大 max_tokens", trace)
+        if not text:
+            raise LLMEmptyContent("模型返回空内容", trace)
+        return text, trace
     raise LLMError("响应缺少 choices 字段：%s" % raw[:200])
 
 
-def chat(messages, cfg, provider=None, temperature=None, max_tokens=None, usage=None):
+def chat(messages, cfg, provider=None, temperature=None, max_tokens=None, trace=None):
     prov_name = provider or cfg.get("active") or "hy"
     prov = (cfg.get("providers") or {}).get(prov_name)
     if not prov:
@@ -173,11 +188,11 @@ def chat(messages, cfg, provider=None, temperature=None, max_tokens=None, usage=
             with _concurrency_slot(cfg):
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     raw = resp.read().decode("utf-8", "replace")
-            if usage is not None:
-                usage.clear()
-            text, u = _parse_response(raw, style)
-            if usage is not None:
-                usage.update(u)
+            if trace is not None:
+                trace.clear()
+            text, info = _parse_response(raw, style)
+            if trace is not None:
+                trace.update(info)
             return text
         except urllib.error.HTTPError as e:
             detail = ""
@@ -193,14 +208,17 @@ def chat(messages, cfg, provider=None, temperature=None, max_tokens=None, usage=
                 continue
             break
         except LLMEmptyContent as e:
+            if trace is not None:
+                trace.clear()
+                trace.update(e.trace)
             last_err = str(e)
             if attempt < 2:
                 time.sleep(2 ** attempt)
                 continue
         except LLMError as e:
-            if isinstance(e, LLMTruncated) and usage is not None:
-                usage.clear()
-                usage.update(e.usage)
+            if isinstance(e, LLMTruncated) and trace is not None:
+                trace.clear()
+                trace.update(e.trace)
             last_err = str(e)
             break
         except (urllib.error.URLError, socket.timeout, TimeoutError, OSError) as e:

@@ -37,7 +37,7 @@ chat-lead/
 python app/server.py --port 8765
 ```
 
-浏览器打开 `http://127.0.0.1:8765` 。Windows 下也可双击 `start.bat`（仅本机访问）。导入、生成窗口、研判、人员研判、删除批次、模型连接测试等任务的执行过程会实时打印在服务控制台，同时追加记录到 `data/app.log`。窗口研判的每条日志会附带该窗口模型调用的输入/输出 token 用量（网关返回 usage 时）；模型输出达到 max_tokens 上限被截断（`finish_reason=length`）时会明确报错并计入失败窗口。
+浏览器打开 `http://127.0.0.1:8765` 。Windows 下也可双击 `start.bat`（仅本机访问）。导入、生成窗口、研判、人员研判、删除批次、模型连接测试等任务的执行过程会实时打印在服务控制台，同时追加记录到 `data/app.log`。窗口研判的日志会记录该窗口每次模型调用的完整输出内容（模型回复正文，推理模型还包含思考过程 `reasoning_content`）以及输入/输出 token 数量（网关返回 usage 时；不打印输入提示词原文）；模型输出达到 max_tokens 上限被截断（`finish_reason=length`）时会明确报错并计入失败窗口。
 
 ## 内网部署
 
