@@ -295,4 +295,12 @@ mark { background: #ffe08a; color: inherit; padding: 0 1px; border-radius: 2px; 
 .toast.warn { background: var(--amber); }
 @keyframes tin { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
+/* ---------------- 窗口划分面板 ---------------- */
+.wgroup { margin: 12px 0 16px; }
+.wg-head { font-size: 13px; padding: 2px 2px 6px; }
+.wtext { white-space: pre-wrap; word-break: break-word; font-size: 12px; line-height: 1.6; background: #fbfcfd;
+  border: 1px solid var(--line); border-radius: 6px; padding: 8px; max-height: 280px; overflow: auto;
+  margin: 6px 0 0; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.wgroup details > summary { cursor: pointer; }
+
 .hidden { display: none !important; }

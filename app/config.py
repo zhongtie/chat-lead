@@ -26,7 +26,6 @@ DEFAULTS = {
     "active": "hy",
     "concurrency": 4,
     "window_chars": 2048,
-    "gap_minutes": 30,
     "temperature": 0,
     "max_tokens": 3000,
     "timeout": 120,
@@ -126,6 +125,7 @@ def load(force=False):
             try:
                 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                     _merge(cfg, json.load(f))
+                cfg.pop("gap_minutes", None)  # 旧版字段：已取消沉默切分间隔
             except Exception as e:
                 # 不静默回默认值：报清楚错误，避免下次保存把损坏文件里尚可修复的配置（含 API Key）覆盖掉
                 raise ValueError("config.json 无法读取或解析（%s）。请修复该文件，或先备份改名后删除再重试" % e)
@@ -173,7 +173,7 @@ def save(partial):
     merged["mock"] = bool(merged.get("mock"))
     merged["concurrency"] = max(1, min(16, int(merged.get("concurrency") or 4)))
     merged["window_chars"] = max(600, min(12000, int(merged.get("window_chars") or 2048)))
-    merged["gap_minutes"] = max(1, min(720, int(merged.get("gap_minutes") or 30)))
+    merged.pop("gap_minutes", None)  # 旧版字段：已取消沉默切分间隔，不再写入配置
     merged["max_tokens"] = max(256, min(8192, int(merged.get("max_tokens") or 3000)))
     merged["timeout"] = max(10, min(600, int(merged.get("timeout") or 120)))
     merged["temperature"] = max(0.0, min(1.0, float(merged.get("temperature") or 0)))

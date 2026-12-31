@@ -94,27 +94,27 @@ def main():
 
     bw = call("/api/batches/%d/build-windows" % bid, {})
     print("build windows:", bw)
-    assert bw["streams"] == 22 and bw["created"] >= 22
+    assert bw["streams"] == 5 and bw["created"] >= 5
 
-    # ---- 3) 校验窗口严格按 (群组, 用户) 隔离 ----
+    # ---- 3) 校验窗口按群组划分：不跨群组，消息全覆盖且不重叠 ----
     import re
     conn = sqlite3.connect(os.path.join(ROOT, "data", "lead.db"))
     conn.row_factory = sqlite3.Row
-    msg_owner = {r["id"]: (r["group_id"], r["user_id"]) for r in conn.execute(
-        "select id, group_id, user_id from messages where batch_id=?", (bid,))}
+    msg_group = {r["id"]: r["group_id"] for r in conn.execute(
+        "select id, group_id from messages where batch_id=?", (bid,))}
     bad_wins = []
     for w in conn.execute("select * from windows where batch_id=?", (bid,)):
         ids = [int(x) for x in re.findall(r"^\[#(\d+)\]", w["text"], re.M)]
-        if not ids or any(msg_owner.get(i) != (w["group_id"], w["user_id"]) for i in ids) or len(ids) != w["msg_count"]:
+        if not ids or any(msg_group.get(i) != w["group_id"] for i in ids) or len(ids) != w["msg_count"]:
             bad_wins.append(w["id"])
-    assert not bad_wins, "窗口内混入了其他群组或其他用户的消息：%s" % bad_wins[:5]
-    pairs = {(r[0], r[1]): r[2] for r in conn.execute(
-        "select group_id, user_id, sum(msg_count) from windows where batch_id=? group by group_id, user_id", (bid,))}
-    msg_pairs = {(r[0], r[1]): r[2] for r in conn.execute(
-        "select group_id, user_id, count(*) from messages where batch_id=? group by group_id, user_id", (bid,))}
+    assert not bad_wins, "窗口内混入了其他群组的消息：%s" % bad_wins[:5]
+    pairs = {r[0]: r[1] for r in conn.execute(
+        "select group_id, sum(msg_count) from windows where batch_id=? group by group_id", (bid,))}
+    msg_pairs = {r[0]: r[1] for r in conn.execute(
+        "select group_id, count(*) from messages where batch_id=? group by group_id", (bid,))}
     assert pairs == msg_pairs, "窗口消息数与源消息不一致"
     conn.close()
-    print("windows isolated per (group_id, user_id): 0 mixed, %d pairs covered" % len(pairs))
+    print("windows split per group: 0 mixed, %d groups covered" % len(pairs))
 
     an = call("/api/analyze", {"batch_id": bid})
     print("analyze:", an)
@@ -168,12 +168,14 @@ def main():
     assert f_g1["stats"]["total"] > f_g1_u["stats"]["total"] > 0
     print("scoped stats ok: g001=%d, g001/u002=%d" % (f_g1["stats"]["total"], f_g1_u["stats"]["total"]))
 
-    # 单条线索的上下文也只含该群该用户的消息
+    # 单条线索的上下文是所在窗口的群级原文：只含该群消息，线索归属用户在其间有发言
     f = by_pair[("g001", "u002")][0]
     ctx = call("/api/findings/%d/context" % f["id"])
-    assert ctx["messages"] and all(m["user_id"] == "u002" and m["group_id"] == "g001" for m in ctx["messages"])
-    print("context: window=%s/%s/%s msgs=%d all single-user" % (
-        ctx["window"]["group_id"], ctx["window"]["user_id"], ctx["window"]["sender"], len(ctx["messages"])))
+    assert ctx["messages"] and all(m["group_id"] == "g001" for m in ctx["messages"])
+    assert any(m["user_id"] == "u002" and m["group_id"] == "g001" for m in ctx["messages"])
+    assert ctx["window"]["group_id"] == "g001" and ctx["window"]["user_id"] == ""
+    print("context: window group=%s idx=%s/%s msgs=%d (group window)" % (
+        ctx["window"]["group_id"], ctx["window"]["idx"], ctx["window"]["total"], len(ctx["messages"])))
 
     fid = fd["items"][0]["id"]
     rv = call("/api/findings/%d/review" % fid, {"review": "confirmed", "note": "冒烟测试"})

@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""研判流水线：按（群组ID, 用户ID）隔离切窗口 → 调模型 → 校验证据 → 存线索 → 个人研判。
+"""研判流水线：按群组切窗口 → 调模型 → 校验证据 → 存线索 → 个人研判。
 
 口径：
-- 每个分析窗口只包含"某一个群组内某一个用户本人"的消息；
-- 同一用户在不同群组分别生成窗口、分别研判、分别统计；
-- 同一群组内不同用户各自独立成窗，互不混合。
+- 按群组划分窗口：整群聊天不足一窗则归并一窗，超限则按最小所需窗口数平均切分；
+- 窗口内可能包含多位成员的发言，模型按 user_id 分别评价每位发言人，线索归属到具体用户；
+- 不同群组之间不混合，不跨群组切窗。
 """
 import datetime
 import difflib
@@ -301,8 +301,8 @@ def group_findings_by_user(fs):
 # ---------------------------------------------------------------- 切窗口
 
 def _render_window(meta, msgs):
-    head = "【群：%s（群组ID：%s）｜用户：%s（用户ID：%s）】本段 %d 条，时间 %s ~ %s\n" % (
-        meta["group_name"], meta["group_id"], meta["sender"], meta["user_id"], len(msgs),
+    head = "【群：%s（群组ID：%s）】本段 %d 条，%d 位成员，时间 %s ~ %s\n" % (
+        meta["group_name"], meta["group_id"], len(msgs), len({m["user_id"] for m in msgs}),
         (msgs[0]["ts"] or "-")[:16], (msgs[-1]["ts"] or "-")[:16])
     lines = []
     for m in msgs:
@@ -310,33 +310,44 @@ def _render_window(meta, msgs):
         if len(c) > 500:
             c = c[:500] + "…"
         ts = (m["ts"] or "")[5:16] or "--"
-        lines.append("[#%d] %s %s: %s" % (m["id"], ts, m["sender"], c))
+        lines.append("[#%d] %s %s(%s): %s" % (m["id"], ts, m["sender"], m["user_id"], c))
     return head + "\n".join(lines)
 
 
-def _split_user_msgs(msgs, cfg):
-    limit = int(cfg.get("window_chars") or 2048)
-    gap = int(cfg.get("gap_minutes") or 30) * 60
-    wins, cur, chars, prev_dt = [], [], 0, None
-    for m in msgs:
-        dt = _parse_dt(m["ts"])
-        line_len = min(len(m["content"] or "") + 40, 540)
-        too_long = cur and chars + line_len > limit
-        big_gap = cur and dt and prev_dt and (dt - prev_dt).total_seconds() > gap
-        if too_long or big_gap:
-            wins.append(cur)
-            cur, chars = [], 0
+def _line_len(m):
+    """一条消息在窗口里占的字符数（与渲染行一致的口径，单条封顶 540）。"""
+    return min(len(m["content"] or "") + 40, 540)
+
+
+def _split_group_msgs(msgs, cfg):
+    """切分同一群组的消息：整群不足一窗则一窗；超限按最小所需窗口数平均切分（不再按沉默间隔切分）。"""
+    limit = max(1, int(cfg.get("window_chars") or 2048))
+    total = sum(_line_len(m) for m in msgs)
+    n = max(1, -(-total // limit))          # 最小所需窗口数 = ceil(总字数 / 窗口字符)
+    n = min(n, len(msgs))
+    if n <= 1:
+        return [msgs]
+    wins, cur, cur_chars, remain = [], [], 0, total
+    for i, m in enumerate(msgs):
+        left_msgs = len(msgs) - i
+        left_wins = n - len(wins)
         cur.append(m)
-        chars += line_len
-        if dt:
-            prev_dt = dt
+        cur_chars += _line_len(m)
+        # 剩余消息刚好只够每个待建窗口 1 条，或本窗已达到剩余平均字数就收口
+        if left_wins > 1 and (cur_chars >= remain / left_wins or left_msgs == left_wins):
+            wins.append(cur)
+            remain -= cur_chars
+            cur, cur_chars = [], 0
     if cur:
         wins.append(cur)
     return wins
 
 
-def build_windows(batch_id, cfg=None):
-    """按 (group_id, user_id) 分别切窗口：不跨群组，也不跨用户。"""
+def build_windows(batch_id, cfg=None, force=False):
+    """按群组切窗口：群组内聊天不足一窗则整群一窗，超限按最小所需窗口数平均切分；不跨群组。
+
+    force=True：清空该批次已有窗口、线索、人员研判与任务记录后按当前参数重新生成（研判中拒绝）。
+    """
     cfg = cfg or config.load()
     conn = store.connect()
     try:
@@ -344,41 +355,46 @@ def build_windows(batch_id, cfg=None):
         if not b:
             raise ValueError("批次不存在")
         ex = conn.execute("select count(*) c from windows where batch_id=?", (batch_id,)).fetchone()["c"]
-        if ex:
+        if ex and not force:
             return {"created": 0, "existing": ex, "message": "该批次已有 %d 个分析窗口" % ex}
+        if ex:
+            running = conn.execute("select 1 from jobs where batch_id=? and status='running' limit 1",
+                                   (batch_id,)).fetchone()
+            if running:
+                raise ValueError("该批次正在研判中，请先停止研判后再重新生成窗口")
+            for t in ("findings", "windows", "user_reports", "jobs"):
+                conn.execute("delete from %s where batch_id=?" % t, (batch_id,))
         rows = conn.execute(
             "select id, group_id, group_name, user_id, sender, ts, content from messages where batch_id=? order by id",
             (batch_id,)).fetchall()
         if not rows:
             raise ValueError("该批次没有消息")
-        streams = OrderedDict()
+        groups = OrderedDict()
         for r in rows:
-            key = (r["group_id"], r["user_id"])
-            streams.setdefault(key, []).append(dict(r))
+            groups.setdefault(r["group_id"], []).append(dict(r))
         created = 0
-        for (gid, uid), msgs in streams.items():
-            meta = {
-                "group_id": gid, "user_id": uid,
-                "group_name": _most_common([m["group_name"] for m in msgs]) or gid,
-                "sender": _most_common([m["sender"] for m in msgs]) or uid,
-            }
+        for gid, msgs in groups.items():
+            meta = {"group_id": gid, "group_name": _most_common([m["group_name"] for m in msgs]) or gid}
             valid_ts = sum(1 for m in msgs if _parse_dt(m["ts"]))
             if valid_ts >= len(msgs) * 0.5:
                 msgs.sort(key=lambda m: (m["ts"], m["id"]))
-            wins = _split_user_msgs(msgs, cfg)
+            wins = _split_group_msgs(msgs, cfg)
             total = len(wins)
             for i, wm in enumerate(wins, 1):
                 text = _render_window(meta, wm)
                 conn.execute(
                     "insert into windows(batch_id, group_id, group_name, user_id, sender, idx, total, start_id, end_id, "
-                    "msg_ids, msg_count, chars, text, status) values(?,?,?,?,?,?,?,?,?,?,?,?,?, 'pending')",
-                    (batch_id, gid, meta["group_name"], uid, meta["sender"], i, total,
+                    "msg_ids, msg_count, chars, text, status) values(?,?,?,'','',?,?,?,?,?,?,?,?, 'pending')",
+                    (batch_id, gid, meta["group_name"], i, total,
                      wm[0]["id"], wm[-1]["id"], json.dumps([m["id"] for m in wm]), len(wm), len(text), text))
                 created += 1
+        conn.execute("update batches set note='' where id=?", (batch_id,))  # 已按新规则重生成，清除迁移提示
         conn.commit()
-        store.log("生成窗口：批次 #%d 新建 %d 个分析窗口（%d 个群组内用户）", batch_id, created, len(streams))
-        return {"created": created, "streams": len(streams),
-                "message": "已按群组×用户生成 %d 个分析窗口（%d 个群组内用户）" % (created, len(streams))}
+        store.log("%s窗口：批次 #%d %s %d 个分析窗口（%d 个群组）",
+                  "重新生成" if ex else "生成", batch_id, "重建" if ex else "新建", created, len(groups))
+        return {"created": created, "streams": len(groups), "rebuilt": bool(ex),
+                "message": ("已按当前参数重新生成 %d 个分析窗口（%d 个群组）" if ex
+                            else "已按群组生成 %d 个分析窗口（%d 个群组）") % (created, len(groups))}
     finally:
         conn.close()
 
@@ -386,8 +402,10 @@ def build_windows(batch_id, cfg=None):
 # ---------------------------------------------------------------- 证据校验
 
 def verify_findings(raw_findings, msgs):
-    """校验每条线索的引用是否真实存在：只在本窗口（同一群同一用户）的原文里核对，对不上就剔除。"""
+    """校验每条线索的引用是否真实存在：只在本窗口的原文里核对，对不上就剔除；按 user_id 归属发言人。"""
     by_id = {m["id"]: m for m in msgs}
+    senders = {uid: _most_common([m["sender"] for m in msgs if (m.get("user_id") or "") == uid]) or uid
+               for uid in {(m.get("user_id") or "") for m in msgs}}
     kept, dropped, rejected = [], 0, 0
     for f in raw_findings:
         if not isinstance(f, dict):
@@ -397,6 +415,16 @@ def verify_findings(raw_findings, msgs):
         if not label:
             dropped += 1
             continue
+        # 窗口内可能有多位发言成员：线索必须归属本窗口内真实存在的用户；只有一位发言人时允许省略
+        uid = str(f.get("user_id") or "").strip()
+        if uid not in senders:
+            if len(senders) == 1:
+                uid = next(iter(senders))
+            else:
+                dropped += 1
+                continue
+        f["user_id"] = uid
+        f["sender"] = senders[uid]
         evs = []
         for e in _as_list(f.get("evidence")):
             if isinstance(e, str):
@@ -478,9 +506,26 @@ def _mock_quote(content, kw):
 
 
 def mock_analyze(win, msgs):
-    """不调用真实模型时的演示研判：只针对窗口内这一位用户本人的消息做关键词命中。"""
+    """不调用真实模型时的演示研判：对窗口内每位发言成员分别做关键词命中。"""
     findings = []
-    sender = msgs[0]["sender"] if msgs else (win["sender"] or "")
+    order = []
+    for m in msgs:
+        if m["user_id"] not in order:
+            order.append(m["user_id"])
+    for uid in order:
+        umsgs = [m for m in msgs if m["user_id"] == uid]
+        sender = _most_common([m["sender"] for m in umsgs]) or uid
+        findings.extend(_mock_user_findings(win, umsgs, uid, sender))
+    return {
+        "has_risk": bool(findings),
+        "summary": ("本段发现 %d 类风险线索。" % len(findings)) if findings else "未发现明显风险线索。",
+        "findings": findings,
+    }
+
+
+def _mock_user_findings(win, msgs, uid, sender):
+    """针对窗口内某一位用户本人的消息做关键词命中（演示规则）。"""
+    findings = []
     contents = [(m["content"] or "") for m in msgs]
     victim_n = sum(1 for c in contents if any(h in c for h in VICTIM_HINTS))
     promo_n = sum(1 for c in contents if any(h in c for h in PROMO_HINTS))
@@ -525,6 +570,8 @@ def mock_analyze(win, msgs):
             role = "参与者"
         findings.append({
             "label": label,
+            "user_id": uid,
+            "sender": sender,
             "sub_label": sub_label,
             "severity": sev,
             "confidence": round(min(0.92, 0.55 + 0.08 * len(hits)), 2),
@@ -541,11 +588,7 @@ def mock_analyze(win, msgs):
             "next_steps": next_steps,
             "roles": [{"name": sender, "role": role}],
         })
-    return {
-        "has_risk": bool(findings),
-        "summary": ("本段发现 %d 类风险线索。" % len(findings)) if findings else "未发现明显风险线索。",
-        "findings": findings,
-    }
+    return findings
 
 
 # ---------------------------------------------------------------- 单窗口研判
@@ -576,7 +619,7 @@ def analyze_window(win_id, provider, cfg):
         win = conn.execute("select * from windows where id=?", (win_id,)).fetchone()
         if not win:
             raise ValueError("窗口不存在")
-        # 窗口成员在生成窗口时固化（msg_ids），只取这些消息，天然不跨群组、不跨用户
+        # 窗口成员在生成窗口时固化（msg_ids），只取这些消息，天然不跨群组
         msgs = window_messages(conn, win)
         if not msgs:
             raise ValueError("窗口内没有消息")
@@ -612,7 +655,7 @@ def analyze_window(win_id, provider, cfg):
                 "insert into findings(window_id, batch_id, group_id, group_name, user_id, sender, label, sub_label, severity, "
                 "confidence, summary, reason, elements, evidence, legal_refs, next_steps, roles, model, created_at, evidence_ok) "
                 "values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (win_id, win["batch_id"], win["group_id"], win["group_name"], win["user_id"], win["sender"],
+                (win_id, win["batch_id"], win["group_id"], win["group_name"], f["user_id"], f["sender"],
                  f["label"], f["sub_label"], f["severity"], f["confidence"],
                  str(f.get("summary") or ""), str(f.get("reason") or ""),
                  json.dumps(f.get("elements") or {}, ensure_ascii=False),

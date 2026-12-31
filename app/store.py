@@ -116,6 +116,7 @@ CREATE INDEX IF NOT EXISTS idx_urep_bgu ON user_reports(batch_id, group_id, user
 """
 
 LEGACY_NOTE = "数据结构已升级为按群组ID/用户ID隔离分析，请重新生成分析窗口并研判"
+WIN_RULE_NOTE = "窗口划分规则已升级为按群组切分，请重新生成分析窗口并研判"
 
 
 def now():
@@ -171,6 +172,14 @@ def _migrate(conn):
     u = _ensure_cols(conn, "user_reports", [("group_id", "TEXT DEFAULT ''"), ("group_name", "TEXT DEFAULT ''"), ("user_id", "TEXT DEFAULT ''"), ("sender", "TEXT DEFAULT ''")])
     _ensure_cols(conn, "messages", [("phone", "TEXT DEFAULT ''"), ("region", "TEXT DEFAULT ''")])
     if not (m or w or f or u):
+        # 窗口划分改为按群组整体切分：旧版按 (群组, 用户) 生成的窗口（user_id 非空）作废，清空后按新规则重生成
+        legacy = [r["batch_id"] for r in conn.execute(
+            "SELECT DISTINCT batch_id FROM windows WHERE IFNULL(user_id,'') != ''").fetchall()]
+        if legacy:
+            conn.execute("DELETE FROM findings")
+            conn.execute("DELETE FROM windows")
+            for bid in legacy:
+                conn.execute("UPDATE batches SET note=? WHERE id=?", (WIN_RULE_NOTE, bid))
         return
     conn.execute("UPDATE messages SET group_id=group_name WHERE IFNULL(group_id,'')=''")
     conn.execute("UPDATE messages SET user_id=sender WHERE IFNULL(user_id,'')=''")

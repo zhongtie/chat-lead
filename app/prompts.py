@@ -71,10 +71,10 @@ SYSTEM_PROMPT = """你是公安机关办案使用的线索研判助手，只负�
 3. 确无线索时返回 has_risk=false 且 findings 为空；语义含糊、可能只是普通聊天的内容标“低”并写明疑点，不要硬凑。
 4. severity 只能是 高/中/低；label 必须从给定标签清单中选择；confidence 是 0 到 1 的小数。
 5. 只输出一个 JSON 对象，不要任何解释文字或 Markdown 代码块。
-6. 本次输入只包含一个群组内某一位用户本人的发言。只评价这一位用户本人的言行，不得把其他群组或其他用户的情况混入，不得推测未出场的人；roles 中的 name 只能是该用户的显示名或“不确定”，elements.subject 填该用户。
+6. 本次输入是某一个群组的一段群聊记录，可能包含多位成员的发言。请对每位发言人分别评价其本人言行：每条线索只能归属一位发言人，user_id 必须取自该发言人消息行括号内的用户ID；roles 中的 name 只能是该发言人的显示名或“不确定”，elements.subject 填该发言人。不得把其他群组或其他用户的情况混入，不得推测未出场的人。
 
 JSON 结构：
-{"has_risk":true,"summary":"本片段整体情况一句话","findings":[{"label":"标签","sub_label":"子类型","severity":"高","confidence":0.0,"summary":"线索一句话","reason":"判断依据","elements":{"subject":"","conduct":"","object":"","modus":""},"evidence":[{"msg_id":0,"quote":"原文"}],"legal_refs":["法条"],"next_steps":["建议核查事项"],"roles":[{"name":"该用户显示名","role":"组织者/话务员/引流/参与者/受害者/不确定"}]}]}"""
+{"has_risk":true,"summary":"本片段整体情况一句话","findings":[{"label":"标签","user_id":"该线索归属的用户ID","sub_label":"子类型","severity":"高","confidence":0.0,"summary":"线索一句话","reason":"判断依据","elements":{"subject":"","conduct":"","object":"","modus":""},"evidence":[{"msg_id":0,"quote":"原文"}],"legal_refs":["法条"],"next_steps":["建议核查事项"],"roles":[{"name":"该用户显示名","role":"组织者/话务员/引流/参与者/受害者/不确定"}]}]}"""
 
 REPORT_SYSTEM = """你是公安机关办案使用的线索研判助手。请针对“某一个群组内的某一位用户”做个人行为研判，只作线索分析，不作法律定性。
 要求：
@@ -97,18 +97,21 @@ def label_names():
 
 def build_window_prompt(win, messages, taxonomy):
     head = "【风险标签清单】\n%s\n\n" % taxonomy
-    body = ("【分析对象】群「%s」（群组ID：%s）内的用户「%s」（用户ID：%s）\n"
-            "【本段】该用户在此群的发言，第 %s/%s 段，共 %d 条（仅包含该用户本人的消息）\n") % (
-        win["group_name"], win["group_id"], win["sender"], win["user_id"],
-        win["idx"], win["total"], len(messages))
+    senders = {}
+    for m in messages:
+        senders.setdefault(m["user_id"], m["sender"])
+    who = "、".join("%s（用户ID：%s）" % (senders[uid], uid) for uid in senders)
+    body = ("【分析对象】群「%s」（群组ID：%s）\n"
+            "【本段】该群群聊记录第 %s/%s 段，共 %d 条，发言成员 %d 位：%s\n") % (
+        win["group_name"], win["group_id"], win["idx"], win["total"], len(messages), len(senders), who)
     lines = []
     for m in messages:
         c = (m["content"] or "").replace("\n", " ")
         if len(c) > 500:
             c = c[:500] + "…"
         ts = (m["ts"] or "")[5:16] or "--"
-        lines.append("[#%d] %s %s: %s" % (m["id"], ts, m["sender"], c))
-    tail = ("\n\n【任务】只针对用户「%s」（用户ID：%s）在群「%s」（群组ID：%s）内的上述发言，"
-            "判断其本人是否存在违法犯罪线索，按要求输出 JSON。只评价该用户，不要涉及他人；没有发现就以 has_risk=false 返回。") % (
-        win["sender"], win["user_id"], win["group_name"], win["group_id"])
+        lines.append("[#%d] %s %s(%s): %s" % (m["id"], ts, m["sender"], m["user_id"], c))
+    tail = ("\n\n【任务】对本段中每位发言成员分别判断其本人在群「%s」（群组ID：%s）内的上述发言是否存在违法犯罪线索："
+            "每条线索的 user_id 填该发言人对应的用户ID（消息行括号内），只评价该用户本人，不得把其他人的言行归到该用户；"
+            "按要求输出 JSON。没有发现就以 has_risk=false 返回。") % (win["group_name"], win["group_id"])
     return head + body + "\n".join(lines) + tail

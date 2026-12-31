@@ -67,6 +67,7 @@
       <div id="jobBar" class="jobbar hidden"></div>
       <div id="batchesBox"></div>
       <div id="groupPanel" class="gpanel hidden"></div>
+      <div id="winPanel" class="gpanel hidden"></div>
     </div>
   </section>
 
@@ -162,7 +163,6 @@
       <div class="card-head"><h2>窗口与并发参数</h2></div>
       <div class="form-grid">
         <label>每窗口字符上限 <input type="number" id="setWindowChars" min="600" max="12000" step="100"></label>
-        <label>沉默切分间隔（分钟） <input type="number" id="setGap" min="1" max="720"></label>
         <label>并发请求数 <input type="number" id="setConcurrency" min="1" max="16"></label>
         <label>max_tokens <input type="number" id="setMaxTokens" min="256" max="8192" step="128"></label>
         <label>单次超时（秒） <input type="number" id="setTimeout" min="10" max="600"></label>

@@ -122,7 +122,7 @@ table{border-collapse:collapse;width:100%%;font-size:13px}td,th{border:1px solid
 
     win_cnt = conn.execute("select count(*) c from windows where batch_id=?", (batch_id,)).fetchone()["c"]
     done_cnt = conn.execute("select count(*) c from windows where batch_id=? and status='done'", (batch_id,)).fetchone()["c"]
-    parts.append("<p class='muted'>分析窗口（群组×用户）：%d 个，已完成 %d 个。</p>" % (win_cnt, done_cnt))
+    parts.append("<p class='muted'>分析窗口（按群组划分）：%d 个，已完成 %d 个。</p>" % (win_cnt, done_cnt))
 
     groups = conn.execute(
         "select group_id, max(group_name) group_name from messages where batch_id=? group by group_id order by group_id",
@@ -298,6 +298,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/api/batches/(\d+)/members$", path)
         if m:
             return self._json(self._api_group_members(int(m.group(1)), qs("group_id")))
+        m = re.match(r"^/api/batches/(\d+)/windows$", path)
+        if m:
+            return self._json(self._api_batch_windows(int(m.group(1))))
         if path == "/api/import/template":
             fmt = (qs("format", "csv") or "csv").lower()
             fname, ctype, data = build_template(fmt)
@@ -381,7 +384,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "batch_id": batch_id, "total": parsed["total"]})
         m = re.match(r"^/api/batches/(\d+)/build-windows$", path)
         if m:
-            return self._json(pipeline.build_windows(int(m.group(1))))
+            body = self._json_body()
+            return self._json(pipeline.build_windows(int(m.group(1)), force=bool(body.get("force"))))
         m = re.match(r"^/api/batches/(\d+)/delete$", path)
         if m:
             return self._json(self._api_batch_delete(int(m.group(1))))
@@ -535,7 +539,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("该群组在批次中不存在")
             rows = conn.execute(
                 "select m.user_id, max(m.sender) sender, max(m.phone) phone, max(m.region) region, count(*) msgs, min(m.ts) first_ts, max(m.ts) last_ts, "
-                "(select count(*) from windows w where w.batch_id=m.batch_id and w.group_id=m.group_id and w.user_id=m.user_id) wins, "
+                "(select count(*) from windows w where w.batch_id=m.batch_id and w.group_id=m.group_id) wins, "
                 "(select count(*) from findings f where f.batch_id=m.batch_id and f.group_id=m.group_id and f.user_id=m.user_id) findings, "
                 "(select count(*) from findings f where f.batch_id=m.batch_id and f.group_id=m.group_id and f.user_id=m.user_id and f.severity='高') high, "
                 "(select count(*) from user_reports r where r.batch_id=m.batch_id and r.group_id=m.group_id and r.user_id=m.user_id) reps "
@@ -548,6 +552,50 @@ class Handler(BaseHTTPRequestHandler):
                 "findings": r["findings"], "high": r["high"], "has_report": bool(r["reps"]),
             } for r in rows]
             return {"batch_name": b["name"], "group_id": group_id, "group_name": g["n"], "members": members}
+        finally:
+            conn.close()
+
+    def _api_batch_windows(self, batch_id):
+        """按群组列出窗口划分情况：群内容字数、窗口字符上限、最小所需窗口数 vs 实际窗口与各窗口概况。"""
+        conn = store.connect()
+        try:
+            b = conn.execute("select id, name from batches where id=?", (batch_id,)).fetchone()
+            if not b:
+                raise ValueError("批次不存在")
+            wc = max(1, int(config.load().get("window_chars") or 2048))
+            rows = conn.execute(
+                "select * from windows where batch_id=? order by group_id, idx", (batch_id,)).fetchall()
+            msg_ts = {r["id"]: r["ts"] for r in conn.execute(
+                "select id, ts from messages where batch_id=?", (batch_id,)).fetchall()}
+            gstats = conn.execute(
+                "select group_id, max(group_name) group_name, count(*) msgs, count(distinct user_id) speakers, "
+                "cast(coalesce(sum(min(length(content)+40, 540)), 0) as integer) plan_chars "
+                "from messages where batch_id=? group by group_id order by group_id", (batch_id,)).fetchall()
+            by_gid = {}
+            for w in rows:
+                try:
+                    ids = [int(x) for x in json.loads(w["msg_ids"] or "[]")]
+                except Exception:
+                    ids = []
+                by_gid.setdefault(w["group_id"], []).append({
+                    "id": w["id"], "idx": w["idx"], "total": w["total"],
+                    "msg_count": w["msg_count"], "chars": w["chars"] or 0,
+                    "start_ts": msg_ts.get(ids[0], "") if ids else "",
+                    "end_ts": msg_ts.get(ids[-1], "") if ids else "",
+                    "status": w["status"], "err": w["err"] or "", "model": w["model"] or "",
+                    "text": w["text"] or "",
+                })
+            groups = []
+            for g in gstats:
+                plan = g["plan_chars"] or 0
+                need = min(g["msgs"], max(1, -(-plan // wc))) if g["msgs"] else 0
+                groups.append({
+                    "group_id": g["group_id"], "group_name": g["group_name"] or g["group_id"],
+                    "msgs": g["msgs"], "speakers": g["speakers"], "plan_chars": plan,
+                    "need_windows": need, "windows": by_gid.get(g["group_id"], []),
+                })
+            return {"batch_id": batch_id, "batch_name": b["name"], "window_chars": wc,
+                    "total_windows": len(rows), "groups": groups}
         finally:
             conn.close()
 

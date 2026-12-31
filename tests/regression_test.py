@@ -80,7 +80,7 @@ def test_window_membership():
         tmp, old, conn, bid = _fresh_db()
         try:
             cfg = config.load()
-            cfg.update({"window_chars": window_chars, "gap_minutes": 1, "mock": True})
+            cfg.update({"window_chars": window_chars, "mock": True})
             res = pipeline.build_windows(bid, cfg)
             assert res["created"] >= 1, res
             for w in conn.execute("select id from windows where batch_id=?", (bid,)).fetchall():
@@ -122,7 +122,7 @@ def test_analyze_job_guard():
     tmp, old, conn, bid = _fresh_db()
     try:
         cfg = config.load()
-        cfg.update({"window_chars": 2600, "gap_minutes": 1, "mock": True})
+        cfg.update({"window_chars": 2600, "mock": True})
         pipeline.build_windows(bid, cfg)
         conn.execute("insert into jobs(kind, batch_id, status, total, done, message, created_at) "
                      "values('analyze', ?, 'running', 1, 0, '', ?)", (bid, store.now()))
@@ -240,19 +240,22 @@ def test_evidence_flag():
 
 
 def test_window_split_rule():
-    """时间差单独可切窗；字数阈值默认 2048，超限前切。"""
+    """整群不足一窗则一窗；超限按最小所需窗口数平均切分；不再按沉默间隔切分。"""
     msgs = [{"id": 1, "ts": "2025-03-01 09:00:00", "sender": "U", "content": "你好"},
-            {"id": 2, "ts": "2025-03-01 10:00:00", "sender": "U", "content": "在吗"}]
-    wins = pipeline._split_user_msgs(msgs, {"window_chars": 2048, "gap_minutes": 30})
-    assert len(wins) == 2, [len(w) for w in wins]
+            {"id": 2, "ts": "2025-03-01 18:00:00", "sender": "V", "content": "在吗"}]
+    wins = pipeline._split_group_msgs(msgs, {"window_chars": 2048})
+    assert len(wins) == 1, [len(w) for w in wins]   # 长时间沉默不再切窗，整群一窗
     long_msgs = [{"id": i, "ts": "2025-03-01 09:%02d:00" % i, "sender": "U", "content": "a" * 600}
                  for i in range(1, 5)]
-    wins = pipeline._split_user_msgs(long_msgs, {"window_chars": 2048, "gap_minutes": 30})
-    assert [len(w) for w in wins] == [3, 1], [len(w) for w in wins]
-    wins = pipeline._split_user_msgs(long_msgs, {})  # 缺省回退 2048
-    assert [len(w) for w in wins] == [3, 1], [len(w) for w in wins]
+    wins = pipeline._split_group_msgs(long_msgs, {"window_chars": 2048})
+    assert [len(w) for w in wins] == [2, 2], [len(w) for w in wins]
+    wins = pipeline._split_group_msgs(long_msgs, {})  # 缺省回退 2048
+    assert [len(w) for w in wins] == [2, 2], [len(w) for w in wins]
+    wins = pipeline._split_group_msgs(long_msgs, {"window_chars": 600})  # 每条按 540 计，4 条需 4 窗
+    assert [len(w) for w in wins] == [1, 1, 1, 1], [len(w) for w in wins]
     assert config.DEFAULTS["window_chars"] == 2048, config.DEFAULTS["window_chars"]
-    print("window split rule ok: 时间差单独切窗、默认 2048 字切窗")
+    assert "gap_minutes" not in config.DEFAULTS
+    print("window split rule ok: 整群一窗归并、超限按最小窗数平均切分、无沉默切分")
 
 
 def test_merge_findings():

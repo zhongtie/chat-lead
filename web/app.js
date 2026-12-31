@@ -126,7 +126,8 @@ function renderBatches() {
         ? '<button class="btn sm danger" data-act="stop">停止研判</button> '
         : (b.wins === 0
           ? '<button class="btn sm primary" data-act="win">生成窗口</button> '
-          : '<button class="btn sm primary" data-act="analyze">开始研判</button> <button class="btn sm" data-act="groups">群组</button> ')) +
+          : '<button class="btn sm primary" data-act="analyze">开始研判</button> <button class="btn sm" data-act="groups">群组</button> ' +
+            '<button class="btn sm" data-act="wins">窗口</button> <button class="btn sm" data-act="rebuild">重新生成窗口</button> ')) +
       '<button class="btn sm" data-act="leads">看线索</button> ' +
       '<button class="btn sm" data-act="export">导出</button> ' +
       '<button class="btn sm danger" data-act="del">删除</button>' +
@@ -210,12 +211,70 @@ async function buildWindows(id) {
     toast(r.message || ('已生成 ' + r.created + ' 个窗口'), 'ok');
     await refreshState();
     renderBatches();
-    await openGroups(id);
+    await openWindows(id);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function rebuildWindows(id) {
+  const b = state.batches.find((x) => x.id === id);
+  if (!confirm('重新生成批次 #' + id + '「' + (b ? b.name : '') + '」的分析窗口？\n将清空该批次现有 ' +
+      (b ? b.wins : 0) + ' 个窗口及其线索、人员研判与任务记录，并按当前窗口字符上限重新划分。')) return;
+  try {
+    const r = await post('/api/batches/' + id + '/build-windows', { force: true });
+    toast(r.message || ('已重新生成 ' + r.created + ' 个窗口'), 'ok');
+    await refreshState();
+    renderBatches();
+    await openWindows(id);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+async function openWindows(id) {
+  const panel = $('#winPanel');
+  const gp = $('#groupPanel');
+  if (gp) gp.classList.add('hidden');
+  try {
+    const data = await api('/api/batches/' + id + '/windows');
+    state.winBatchId = id;
+    if (!data.total_windows) { toast('该批次还没有生成分析窗口', 'warn'); panel.classList.add('hidden'); return; }
+    let h = '<h3>窗口划分 · 批次 ' + esc(data.batch_name || ('#' + id)) +
+      ' <span class="hint">窗口字符上限 ' + data.window_chars + '（可在“模型设置”调整）· 共 ' + data.total_windows +
+      ' 个窗口；按群组划分，整群不足一窗则归并一窗，超限按最小所需窗口数平均切分</span></h3>' +
+      '<div style="margin:0 0 6px"><button class="btn sm" data-wact="rebuild">按当前参数重新生成窗口</button></div>';
+    for (const g of data.groups) {
+      h += '<div class="wgroup"><div class="wg-head"><b>' + esc(g.group_name) + '</b> <span class="mono">' + esc(g.group_id) + '</span>' +
+        ' · ' + g.msgs + ' 条 · ' + g.speakers + ' 人 · 内容字数 ' + g.plan_chars + ' / 上限 ' + data.window_chars +
+        ' → 最小所需 ' + g.need_windows + ' 窗，实际 ' + g.windows.length + ' 窗</div>';
+      if (!g.windows.length) {
+        h += '<div class="muted" style="font-size:12px;padding:2px 0">该群组尚未生成窗口</div></div>';
+        continue;
+      }
+      h += '<table class="tbl"><thead><tr><th>窗口</th><th class="num">消息</th><th class="num">字数</th><th>时间范围</th><th>状态</th><th>窗口原文</th></tr></thead><tbody>';
+      for (const w of g.windows) {
+        const st = w.status === 'done' ? '<span class="badge green">已研判</span>'
+          : (w.status === 'error'
+            ? '<span class="badge red">失败</span>' + (w.err ? '<div class="muted" style="max-width:260px;word-break:break-all">' + esc(w.err) + '</div>' : '')
+            : '<span class="badge gray">待研判</span>');
+        h += '<tr><td>第 ' + w.idx + '/' + w.total + ' 段</td>' +
+          '<td class="num">' + w.msg_count + '</td><td class="num">' + w.chars + '</td>' +
+          '<td class="muted" style="font-size:12px;white-space:nowrap">' + esc((w.start_ts || '').slice(0, 16)) + ' ~ ' + esc((w.end_ts || '').slice(5, 16)) + '</td>' +
+          '<td>' + st + '</td>' +
+          '<td><details><summary class="hint">展开查看（' + w.msg_count + ' 条）</summary><pre class="wtext">' + esc(w.text) + '</pre></details></td></tr>';
+      }
+      h += '</tbody></table></div>';
+    }
+    panel.innerHTML = h;
+    panel.onclick = (ev) => {
+      const btn = ev.target.closest('button[data-wact]');
+      if (btn && btn.dataset.wact === 'rebuild') rebuildWindows(id);
+    };
+    panel.classList.remove('hidden');
   } catch (e) { toast(e.message, 'err'); }
 }
 
 async function openGroups(id) {
   const panel = $('#groupPanel');
+  const wp = $('#winPanel');
+  if (wp) wp.classList.add('hidden');
   state.currentGroup = '';
   try {
     const data = await api('/api/batches/' + id + '/groups');
@@ -364,7 +423,9 @@ function pollJob(id) {
         await refreshState();
         state.activeJob = j;
         renderBatches();
-        if (state.batchId && j.status !== 'stopped') openGroups(state.batchId);
+        const wp = $('#winPanel');
+        if (wp && !wp.classList.contains('hidden') && state.winBatchId) openWindows(state.winBatchId);
+        else if (state.batchId && j.status !== 'stopped') openGroups(state.batchId);
         if ($('#tab-lead').classList.contains('on')) { await enterLead(true); }
       }
     } catch (e) { clearInterval(state.jobTimer); state.jobTimer = null; }
@@ -612,8 +673,9 @@ function renderDetail(data) {
 
   $('#modalTitle').innerHTML = '<span class="badge ' + (f.severity === '高' ? 'red' : (f.severity === '中' ? 'amber' : 'gray')) + '">' + sevText(f.severity) + '</span>' +
     esc(f.label) + (f.sub_label ? ' · ' + esc(f.sub_label) : '') +
-    (w ? ' <span class="hint">群「' + esc(w.group_name) + '」<span class="mono">' + esc(w.group_id) + '</span> · 成员 ' +
-      esc(w.sender) + ' <span class="mono">' + esc(w.user_id) + '</span> · 第 ' + w.idx + '/' + w.total + ' 段</span>' : '');
+    (w ? ' <span class="hint">群「' + esc(w.group_name) + '」<span class="mono">' + esc(w.group_id) + '</span>' +
+      (w.user_id ? ' · 成员 ' + esc(w.sender) + ' <span class="mono">' + esc(w.user_id) + '</span>' : '') +
+      ' · 第 ' + w.idx + '/' + w.total + ' 段</span>' : '');
 
   const el = f.elements || {};
   let h = '<div class="detail-sec"><h4>线索概要</h4><div class="kv">' +
@@ -860,7 +922,6 @@ function renderSettings() {
   if (preset) preset.innerHTML = PRESETS.map((p, i) => '<option value="' + i + '">' + esc(p.title) + '</option>').join('');
   renderProviderDraft();
   $('#setWindowChars').value = cfg.window_chars;
-  $('#setGap').value = cfg.gap_minutes;
   $('#setConcurrency').value = cfg.concurrency;
   $('#setMaxTokens').value = cfg.max_tokens;
   $('#setTimeout').value = cfg.timeout;
@@ -939,7 +1000,6 @@ async function saveSettings() {
     active: state.draftActive,
     providers: providers,
     window_chars: Number($('#setWindowChars').value),
-    gap_minutes: Number($('#setGap').value),
     concurrency: Number($('#setConcurrency').value),
     max_tokens: Number($('#setMaxTokens').value),
     timeout: Number($('#setTimeout').value),
@@ -994,6 +1054,8 @@ function bindEvents() {
     if (act === 'win') buildWindows(id);
     if (act === 'analyze') startAnalyze(id);
     if (act === 'groups') openGroups(id);
+    if (act === 'wins') openWindows(id);
+    if (act === 'rebuild') rebuildWindows(id);
     if (act === 'export') window.open('/api/export?batch_id=' + id, '_blank');
     if (act === 'del') deleteBatch(id);
     if (act === 'stop') stopAnalyze(id);
