@@ -126,8 +126,9 @@ function renderBatches() {
         ? '<button class="btn sm danger" data-act="stop">停止研判</button> '
         : (b.wins === 0
           ? '<button class="btn sm primary" data-act="win">生成窗口</button> '
-          : '<button class="btn sm primary" data-act="analyze">开始研判</button> <button class="btn sm" data-act="groups">群组</button> ' +
-            '<button class="btn sm" data-act="wins">窗口</button> <button class="btn sm" data-act="rebuild">重新生成窗口</button> ')) +
+          : '<button class="btn sm primary" data-act="analyze">开始研判</button> ')) +
+      (b.wins === 0 ? '' : '<button class="btn sm" data-act="groups">群组</button> ' +
+        '<button class="btn sm" data-act="wins">窗口</button> <button class="btn sm" data-act="rebuild">重新生成窗口</button> ') +
       '<button class="btn sm" data-act="leads">看线索</button> ' +
       '<button class="btn sm" data-act="export">导出</button> ' +
       '<button class="btn sm danger" data-act="del">删除</button>' +

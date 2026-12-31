@@ -724,7 +724,7 @@ def _run_job(job_id, targets, provider, cfg, stop_event):
                 finally:
                     conn.close()
         if stop_event.is_set():
-            status, msg = "stopped", "已停止：已研判 %d/%d 个窗口" % (done, total)
+            status, msg = "stopped", "已研判 %d/%d 个窗口" % (done, total)  # 前端任务栏按 status 自带“已停止：”前缀
         elif fails == 0:
             status, msg = "done", "研判完成：%d/%d 个窗口" % (done, total)
         elif done > fails:
