@@ -294,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
                 conn.close()
         m = re.match(r"^/api/batches/(\d+)/groups$", path)
         if m:
-            return self._json(self._api_batch_groups(int(m.group(1)), qs("label")))
+            return self._json(self._api_batch_groups(int(m.group(1)), qs("label"), qs("user_id")))
         m = re.match(r"^/api/batches/(\d+)/members$", path)
         if m:
             return self._json(self._api_group_members(int(m.group(1)), qs("group_id")))
@@ -479,14 +479,17 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
-    def _api_batch_groups(self, batch_id, label=""):
+    def _api_batch_groups(self, batch_id, label="", user_id=""):
         label = (label or "").strip()
+        user_id = (user_id or "").strip()
         conn = store.connect()
         try:
             b = conn.execute("select name from batches where id=?", (batch_id,)).fetchone()
             if not b:
                 raise ValueError("批次不存在")
             fflt = " and f.label=?" if label else ""
+            uflt = (" and exists (select 1 from messages u where u.batch_id=m.batch_id and u.group_id=m.group_id and u.user_id=?)"
+                    if user_id else "")  # 先选成员时，只列该成员所在的群组
             rows = conn.execute(
                 "select m.group_id, max(m.group_name) group_name, count(*) msgs, count(distinct m.user_id) speakers, "
                 "min(m.ts) first_ts, max(m.ts) last_ts, "
@@ -494,9 +497,9 @@ class Handler(BaseHTTPRequestHandler):
                 "(select count(*) from findings f where f.batch_id=m.batch_id and f.group_id=m.group_id" + fflt + ") findings, "
                 "(select count(*) from findings f where f.batch_id=m.batch_id and f.group_id=m.group_id and f.severity='高'" + fflt + ") high, "
                 "(select count(*) from user_reports g where g.batch_id=m.batch_id and g.group_id=m.group_id) reps "
-                "from messages m where m.batch_id=? group by m.group_id "
+                "from messages m where m.batch_id=?" + uflt + " group by m.group_id "
                 "order by findings desc, high desc, msgs desc, m.group_id",
-                ([label, label] if label else []) + [batch_id]).fetchall()
+                ([label, label] if label else []) + [batch_id] + ([user_id] if user_id else [])).fetchall()
             groups = [{
                 "group_id": r["group_id"], "group_name": r["group_name"], "msgs": r["msgs"], "speakers": r["speakers"],
                 "first_ts": r["first_ts"], "last_ts": r["last_ts"], "wins": r["wins"],
@@ -526,32 +529,44 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
     def _api_group_members(self, batch_id, group_id):
-        if not group_id:
-            raise ValueError("缺少 group_id")
+        group_id = (group_id or "").strip()
         conn = store.connect()
         try:
             b = conn.execute("select name from batches where id=?", (batch_id,)).fetchone()
             if not b:
                 raise ValueError("批次不存在")
-            g = conn.execute("select max(group_name) n, count(*) c from messages where batch_id=? and group_id=?",
-                             (batch_id, group_id)).fetchone()
-            if not g or not g["c"]:
-                raise ValueError("该群组在批次中不存在")
-            rows = conn.execute(
-                "select m.user_id, max(m.sender) sender, max(m.phone) phone, max(m.region) region, count(*) msgs, min(m.ts) first_ts, max(m.ts) last_ts, "
-                "(select count(*) from windows w where w.batch_id=m.batch_id and w.group_id=m.group_id) wins, "
-                "(select count(*) from findings f where f.batch_id=m.batch_id and f.group_id=m.group_id and f.user_id=m.user_id) findings, "
-                "(select count(*) from findings f where f.batch_id=m.batch_id and f.group_id=m.group_id and f.user_id=m.user_id and f.severity='高') high, "
-                "(select count(*) from user_reports r where r.batch_id=m.batch_id and r.group_id=m.group_id and r.user_id=m.user_id) reps "
-                "from messages m where m.batch_id=? and m.group_id=? group by m.user_id "
-                "order by findings desc, high desc, msgs desc, m.user_id", (batch_id, group_id)).fetchall()
+            if group_id:
+                g = conn.execute("select max(group_name) n, count(*) c from messages where batch_id=? and group_id=?",
+                                 (batch_id, group_id)).fetchone()
+                if not g or not g["c"]:
+                    raise ValueError("该群组在批次中不存在")
+                gname = g["n"]
+                rows = conn.execute(
+                    "select m.user_id, max(m.sender) sender, max(m.phone) phone, max(m.region) region, count(*) msgs, min(m.ts) first_ts, max(m.ts) last_ts, "
+                    "(select count(*) from windows w where w.batch_id=m.batch_id and w.group_id=m.group_id) wins, "
+                    "(select count(*) from findings f where f.batch_id=m.batch_id and f.group_id=m.group_id and f.user_id=m.user_id) findings, "
+                    "(select count(*) from findings f where f.batch_id=m.batch_id and f.group_id=m.group_id and f.user_id=m.user_id and f.severity='高') high, "
+                    "(select count(*) from user_reports r where r.batch_id=m.batch_id and r.group_id=m.group_id and r.user_id=m.user_id) reps "
+                    "from messages m where m.batch_id=? and m.group_id=? group by m.user_id "
+                    "order by findings desc, high desc, msgs desc, m.user_id", (batch_id, group_id)).fetchall()
+            else:
+                # 未选群组：列出整个批次的成员（跨群合并到用户），供先选成员再按其所在群组联动过滤
+                gname = ""
+                rows = conn.execute(
+                    "select m.user_id, max(m.sender) sender, max(m.phone) phone, max(m.region) region, count(*) msgs, min(m.ts) first_ts, max(m.ts) last_ts, "
+                    "0 wins, "
+                    "(select count(*) from findings f where f.batch_id=m.batch_id and f.user_id=m.user_id) findings, "
+                    "(select count(*) from findings f where f.batch_id=m.batch_id and f.user_id=m.user_id and f.severity='高') high, "
+                    "(select count(*) from user_reports r where r.batch_id=m.batch_id and r.user_id=m.user_id) reps "
+                    "from messages m where m.batch_id=? group by m.user_id "
+                    "order by findings desc, high desc, msgs desc, m.user_id", (batch_id,)).fetchall()
             members = [{
                 "user_id": r["user_id"], "sender": r["sender"], "phone": r["phone"] or "", "region": r["region"] or "",
                 "msgs": r["msgs"],
                 "first_ts": r["first_ts"], "last_ts": r["last_ts"], "wins": r["wins"],
                 "findings": r["findings"], "high": r["high"], "has_report": bool(r["reps"]),
             } for r in rows]
-            return {"batch_name": b["name"], "group_id": group_id, "group_name": g["n"], "members": members}
+            return {"batch_name": b["name"], "group_id": group_id, "group_name": gname, "members": members}
         finally:
             conn.close()
 

@@ -100,6 +100,19 @@ select { padding-right: 26px; }
 .ctrl-row.wrap { row-gap: 8px; }
 .ctrl-row .grow { flex: 1 1 240px; }
 .ctrl-row .grow input { flex: 1; width: 100%; }
+/* 可输入检索的下拉框（群组）：原生 select 隐藏，视觉上为单个组合框 */
+.combo-native { display: none; }
+.combo { position: relative; display: inline-block; width: 300px; max-width: 70vw; }
+.combo input.combo-input { width: 100%; box-sizing: border-box; padding-right: 24px; }
+.combo input.combo-input:disabled { background: #f5f7fa; color: var(--sub); cursor: not-allowed; }
+.combo input.combo-input:disabled ~ .combo-caret { opacity: .45; cursor: not-allowed; }
+.combo-caret { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--sub); font-size: 12px; cursor: pointer; user-select: none; }
+.combo-list { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 4px); max-height: 280px; overflow: auto;
+  background: #fff; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(20, 40, 70, .14); padding: 4px; }
+.combo-item { padding: 6px 8px; border-radius: 6px; cursor: pointer; font-size: 13px; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.combo-item.active, .combo-item:hover { background: var(--accent-soft); color: var(--accent); }
+.combo-empty { padding: 6px 8px; font-size: 12px; color: var(--sub); }
 
 .btn {
   border: 1px solid var(--line); background: #fff; color: var(--ink);

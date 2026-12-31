@@ -450,35 +450,153 @@ function fillBatchSelects() {
   }
 }
 
-async function fillGroupSelect(sel, batchId, prefer, label) {
+async function fillGroupSelect(sel, batchId, prefer, label, userId) {
   let groups = [];
   try {
-    const data = await api('/api/batches/' + batchId + '/groups' + (label ? '?label=' + encodeURIComponent(label) : ''));
+    const p = new URLSearchParams();
+    if (label) p.set('label', label);
+    if (userId) p.set('user_id', userId);  // 先选成员时只列出该成员所在的群组
+    const q = p.toString();
+    const data = await api('/api/batches/' + batchId + '/groups' + (q ? '?' + q : ''));
     groups = data.groups || [];
   } catch (e) { groups = []; }
   const cur = prefer !== undefined ? prefer : sel.value;
   sel.innerHTML = '<option value="">全部群组</option>' + groups.map((g) =>
     '<option value="' + esc(g.group_id) + '">' + esc(g.group_name) + '（' + esc(g.group_id) + '｜' + g.msgs + ' 条｜线索 ' + g.findings + '）</option>').join('');
   sel.value = cur && groups.some((g) => g.group_id === cur) ? cur : '';
+  if (sel._comboSync) sel._comboSync();  // 同步可检索下拉框显示
   return groups;
+}
+
+/* 把原生 select 包装成“可输入检索的下拉框”：隐藏 select 仅作值与选项载体，视觉上是单个控件；
+   点击展开全部选项，直接输入群组号/群名或成员ID/成员名即时过滤，↑↓选择、回车确认、Esc 关闭并还原。 */
+function makeSearchableSelect(sel) {
+  if (!sel || sel._combo) return;
+  const isUser = sel.id === 'leadUser' || sel.id === 'searchUser';
+  const placeholder = isUser ? '全部成员' : '全部群组';
+  const emptyText = isUser ? '无匹配成员' : '无匹配群组';
+  const what = isUser ? '成员ID或成员名' : '群组号或群名';
+  sel.classList.add('combo-native');
+  const wrap = document.createElement('span');
+  wrap.className = 'combo';
+  const inp = document.createElement('input');
+  inp.type = 'text';
+  inp.className = 'combo-input';
+  inp.autocomplete = 'off';
+  inp.placeholder = placeholder;
+  inp.title = '点击展开下拉，直接输入' + what + '检索，回车选中，Esc 关闭';
+  const caret = document.createElement('span');
+  caret.className = 'combo-caret';
+  caret.textContent = '▾';
+  const list = document.createElement('div');
+  list.className = 'combo-list hidden';
+  wrap.append(inp, caret, list);
+  sel.after(wrap);
+
+  let items = [];
+  let active = -1;
+  let typing = false;
+
+  const sync = () => {
+    const opt = sel.options[sel.selectedIndex];
+    inp.value = opt ? opt.textContent : '';
+    inp.disabled = !!sel.disabled;
+    if (sel.disabled) close(false);
+  };
+  const close = (restore) => {
+    list.classList.add('hidden');
+    active = -1;
+    typing = false;
+    if (restore) sync();
+  };
+  const highlight = () => {
+    $$('.combo-item', list).forEach((el, i) => el.classList.toggle('active', i === active));
+    const el = list.querySelector('.combo-item.active');
+    if (el) el.scrollIntoView({ block: 'nearest' });
+  };
+  const render = (query) => {
+    const q = (query || '').trim().toLowerCase();
+    items = Array.from(sel.options).filter((o) => !o.disabled).filter((o) =>
+      !q || o.textContent.toLowerCase().includes(q)).map((o) => ({ value: o.value, label: o.textContent }));
+    active = items.length ? 0 : -1;
+    list.innerHTML = items.length
+      ? items.map((it, i) => '<div class="combo-item' + (i === active ? ' active' : '') + '" data-i="' + i + '">' + esc(it.label) + '</div>').join('')
+      : '<div class="combo-empty">' + emptyText + '</div>';
+    list.classList.remove('hidden');
+  };
+  const open = () => { if (sel.disabled) return; typing = false; render(''); inp.select(); };
+  const choose = (it) => {
+    sel.value = it.value;
+    sync();
+    close(false);
+    sel.dispatchEvent(new Event('change'));
+  };
+
+  inp.addEventListener('focus', open);
+  inp.addEventListener('click', () => { if (list.classList.contains('hidden')) open(); });
+  inp.addEventListener('input', () => { typing = true; render(inp.value); });
+  inp.addEventListener('keydown', (ev) => {
+    if (ev.key === 'ArrowDown') {
+      ev.preventDefault();
+      if (list.classList.contains('hidden')) { render(''); return; }
+      active = Math.min(active + 1, items.length - 1);
+      highlight();
+    } else if (ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      active = Math.max(active - 1, 0);
+      highlight();
+    } else if (ev.key === 'Enter') {
+      ev.preventDefault();
+      if (!items.length) return;
+      const q = inp.value.trim().toLowerCase();
+      const exact = typing ? items.find((it) => String(it.value).toLowerCase() === q) : null;
+      choose(exact || items[active >= 0 ? active : 0]);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      close(true);
+      inp.blur();
+    }
+  });
+  list.addEventListener('mousedown', (ev) => {
+    ev.preventDefault(); // 保持输入框焦点，避免先触发 blur 关闭
+    const el = ev.target.closest('.combo-item');
+    if (!el) return;
+    choose(items[Number(el.dataset.i)]);
+  });
+  wrap.addEventListener('click', (ev) => {
+    if (ev.target === caret) { inp.focus(); if (list.classList.contains('hidden')) open(); }
+  });
+  document.addEventListener('mousedown', (ev) => {
+    if (!wrap.contains(ev.target)) close(true);
+  });
+  inp.addEventListener('blur', () => {
+    setTimeout(() => { if (document.activeElement !== inp) close(true); }, 150);
+  });
+
+  sel._combo = wrap;
+  sel._comboSync = sync;
+  sync();
 }
 
 async function fillUserSelect(sel, batchId, groupId, prefer) {
   if (!sel) return;
-  if (!batchId || !groupId) {
+  if (!batchId) {
     sel.innerHTML = '<option value="">全部成员</option>';
     sel.disabled = true;
+    if (sel._comboSync) sel._comboSync();
     return;
   }
   let members = [];
   try {
-    const data = await api('/api/batches/' + batchId + '/members?group_id=' + encodeURIComponent(groupId));
+    // 未选群组时列出整个批次的成员；选了群组则只列该群组成员
+    const data = await api('/api/batches/' + batchId + '/members' + (groupId ? '?group_id=' + encodeURIComponent(groupId) : ''));
     members = data.members || [];
   } catch (e) { members = []; }
   sel.disabled = false;
   sel.innerHTML = '<option value="">全部成员</option>' + members.map((m) =>
     '<option value="' + esc(m.user_id) + '">' + esc(m.sender) + '（' + esc(m.user_id) + '｜' + m.msgs + ' 条｜线索 ' + m.findings + '）</option>').join('');
   sel.value = prefer && members.some((m) => m.user_id === prefer) ? prefer : '';
+  if (sel._comboSync) sel._comboSync();  // 同步可检索下拉框显示
 }
 
 async function enterLead(keepGroup) {
@@ -495,8 +613,8 @@ async function enterLead(keepGroup) {
   sel.value = bid;
   // 保留当前选中的群组与成员（切换批次时会由 change 事件重置）
   const preferG = keepGroup === false ? '' : $('#leadGroup').value;
-  await fillGroupSelect($('#leadGroup'), bid, preferG, $('#leadLabel').value);
   const preferU = keepGroup === false ? '' : $('#leadUser').value;
+  await fillGroupSelect($('#leadGroup'), bid, preferG, $('#leadLabel').value, preferU);
   await fillUserSelect($('#leadUser'), bid, $('#leadGroup').value, preferU);
   await loadFindings();
   await loadUserReport();
@@ -785,8 +903,9 @@ async function enterSearch() {
   }
   sel.value = bid;
   const preferG = $('#searchGroup').value;
-  await fillGroupSelect($('#searchGroup'), bid, preferG);
-  await fillUserSelect($('#searchUser'), bid, $('#searchGroup').value, $('#searchUser').value);
+  const preferU = $('#searchUser').value;
+  await fillGroupSelect($('#searchGroup'), bid, preferG, undefined, preferU);
+  await fillUserSelect($('#searchUser'), bid, $('#searchGroup').value, preferU);
   await loadEntities(bid);
   await runSearch(true);
 }
@@ -1107,16 +1226,27 @@ function bindEvents() {
     await loadFindings();
     await loadUserReport();
   });
+  makeSearchableSelect($('#leadGroup'));
+  makeSearchableSelect($('#leadUser'));
+  makeSearchableSelect($('#searchGroup'));
+  makeSearchableSelect($('#searchUser'));
   $('#leadGroup').addEventListener('change', async () => {
-    await fillUserSelect($('#leadUser'), $('#leadBatch').value, $('#leadGroup').value, '');
+    await fillUserSelect($('#leadUser'), $('#leadBatch').value, $('#leadGroup').value, $('#leadUser').value);
     await loadFindings();
     await loadUserReport();
   });
-  $('#leadUser').addEventListener('change', async () => { await loadFindings(); await loadUserReport(); });
+  $('#leadUser').addEventListener('change', async () => {
+    // 先选成员（未选群组或已选群组）：群组下拉按该成员所在群组联动过滤
+    if ($('#leadBatch').value) {
+      await fillGroupSelect($('#leadGroup'), $('#leadBatch').value, $('#leadGroup').value, $('#leadLabel').value, $('#leadUser').value);
+    }
+    await loadFindings();
+    await loadUserReport();
+  });
   $('#leadLabel').addEventListener('change', async () => {
     if (!$('#leadBatch').value) return;
-    await fillGroupSelect($('#leadGroup'), $('#leadBatch').value, $('#leadGroup').value, $('#leadLabel').value);
-    await fillUserSelect($('#leadUser'), $('#leadBatch').value, $('#leadGroup').value, '');
+    await fillGroupSelect($('#leadGroup'), $('#leadBatch').value, $('#leadGroup').value, $('#leadLabel').value, $('#leadUser').value);
+    await fillUserSelect($('#leadUser'), $('#leadBatch').value, $('#leadGroup').value, $('#leadUser').value);
     await loadFindings();
     await loadUserReport();
   });
@@ -1163,11 +1293,14 @@ function bindEvents() {
     await runSearch(true);
   });
   $('#searchGroup').addEventListener('change', async () => {
-    await fillUserSelect($('#searchUser'), $('#searchBatch').value, $('#searchGroup').value, '');
+    await fillUserSelect($('#searchUser'), $('#searchBatch').value, $('#searchGroup').value, $('#searchUser').value);
     await loadEntities($('#searchBatch').value);
     await runSearch(true);
   });
   $('#searchUser').addEventListener('change', async () => {
+    if ($('#searchBatch').value) {
+      await fillGroupSelect($('#searchGroup'), $('#searchBatch').value, $('#searchGroup').value, undefined, $('#searchUser').value);
+    }
     await loadEntities($('#searchBatch').value);
     await runSearch(true);
   });
