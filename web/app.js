@@ -19,6 +19,8 @@ const state = {
   modalFinding: null,
   searchKey: '',
   searchOffset: 0,
+  leadSeverity: '',   // 统计卡片“高危线索”筛选：'高' 或 ''
+  leadEvIssue: false, // 统计卡片“证据存疑”筛选
   draftProviders: [],
   draftActive: '',
 };
@@ -348,6 +350,8 @@ async function gotoLead(batchId, groupId, userId, doReport) {
   $('#leadBatch').value = String(batchId);
   $('#leadLabel').value = '';
   $('#leadReview').value = '';
+  state.leadSeverity = '';
+  state.leadEvIssue = false;
   await fillGroupSelect($('#leadGroup'), batchId, groupId || '');
   await fillUserSelect($('#leadUser'), batchId, $('#leadGroup').value, userId || '');
   switchTab('lead');
@@ -368,7 +372,7 @@ async function deleteBatch(id) {
     await refreshState();
     renderBatches();
     // 同步两个页面：批次下拉由 fillBatchSelects 重建；若正在看被删批次则重载内容
-    if (leadGone) { $('#leadLabel').value = ''; $('#leadRegion').value = ''; await enterLead(false); }
+    if (leadGone) { $('#leadLabel').value = ''; $('#leadRegion').value = ''; state.leadSeverity = ''; state.leadEvIssue = false; await enterLead(false); }
     if (searchGone) await enterSearch();
   } catch (e) { toast(e.message, 'err'); }
 }
@@ -532,6 +536,8 @@ async function loadFindings() {
   if ($('#leadLabel').value) p.set('label', $('#leadLabel').value);
   if ($('#leadRegion').value) p.set('region', $('#leadRegion').value);
   if ($('#leadReview').value) p.set('review', $('#leadReview').value);
+  if (state.leadSeverity) p.set('severity', state.leadSeverity);
+  if (state.leadEvIssue) p.set('ev_issue', '1');
   try {
     const data = await api('/api/findings?' + p.toString());
     state.findings = data.items || [];
@@ -544,10 +550,32 @@ async function loadFindings() {
 }
 
 function renderStats(s) {
-  const item = (n, label, cls) => '<div class="stat ' + (cls || '') + '"><div class="n">' + (n || 0) + '</div><div class="l">' + label + '</div></div>';
+  const rv = $('#leadReview').value;
+  const item = (n, label, cls, key, active) =>
+    '<button type="button" class="stat clickable ' + (cls || '') + (active ? ' active' : '') + '" data-stat="' + key + '" title="点击按“' + label + '”筛选下方线索">' +
+    '<div class="n">' + (n || 0) + '</div><div class="l">' + label + '</div></button>';
   $('#leadStats').innerHTML =
-    item(s.total, '线索总数') + item(s.high, '高危线索', 'red') + item(s.unreviewed, '未审核', 'amber') +
-    item(s.confirmed, '已确认线索', 'green') + item(s.false_cnt, '已排除误报') + item(s.ev_issue, '证据存疑');
+    item(s.total, '线索总数', '', 'total', !rv && !state.leadSeverity && !state.leadEvIssue) +
+    item(s.high, '高危线索', 'red', 'high', state.leadSeverity === '高') +
+    item(s.unreviewed, '未审核', 'amber', 'unreviewed', rv === 'none') +
+    item(s.confirmed, '已确认线索', 'green', 'confirmed', rv === 'confirmed') +
+    item(s.false_cnt, '已排除误报', '', 'false_cnt', rv === 'false') +
+    item(s.ev_issue, '证据存疑', '', 'ev_issue', state.leadEvIssue);
+}
+
+async function onStatCardClick(ev) {
+  const el = ev.target.closest('.stat[data-stat]');
+  if (!el) return;
+  const rv = $('#leadReview');
+  const k = el.dataset.stat;
+  if (k === 'total') { rv.value = ''; state.leadSeverity = ''; state.leadEvIssue = false; }
+  if (k === 'high') state.leadSeverity = state.leadSeverity === '高' ? '' : '高';
+  if (k === 'unreviewed') rv.value = rv.value === 'none' ? '' : 'none';
+  if (k === 'confirmed') rv.value = rv.value === 'confirmed' ? '' : 'confirmed';
+  if (k === 'false_cnt') rv.value = rv.value === 'false' ? '' : 'false';
+  if (k === 'ev_issue') state.leadEvIssue = !state.leadEvIssue;
+  if (!$('#leadBatch').value) return;
+  await loadFindings();
 }
 
 function reviewBadge(f) {
@@ -627,7 +655,8 @@ function userGroupCard(g) {
 function renderFindings() {
   const box = $('#findingsBox');
   if (!state.merged.length) {
-    const hasFilter = $('#leadGroup').value || $('#leadLabel').value || $('#leadReview').value;
+    const hasFilter = $('#leadGroup').value || $('#leadLabel').value || $('#leadReview').value ||
+      $('#leadRegion').value || state.leadSeverity || state.leadEvIssue;
     box.innerHTML = '<div class="card"><div class="empty">' +
       (hasFilter ? '当前筛选条件下没有线索，试试切换筛选或刷新。' : '该批次还没有线索。请先到“数据导入”完成研判；若已研判仍未发现线索，说明未命中风险特征。') +
       '</div></div>';
@@ -1071,6 +1100,8 @@ function bindEvents() {
     $('#searchBatch').value = $('#leadBatch').value;
     $('#leadLabel').value = '';
     $('#leadRegion').value = '';
+    state.leadSeverity = '';
+    state.leadEvIssue = false;
     await fillGroupSelect($('#leadGroup'), $('#leadBatch').value, '');
     await fillUserSelect($('#leadUser'), $('#leadBatch').value, '', '');
     await loadFindings();
@@ -1091,6 +1122,7 @@ function bindEvents() {
   });
   $('#leadRegion').addEventListener('change', loadFindings);
   $('#leadReview').addEventListener('change', loadFindings);
+  $('#leadStats').addEventListener('click', onStatCardClick);
   $('#btnReloadFindings').addEventListener('click', loadFindings);
   $('#btnExport').addEventListener('click', () => {
     const bid = $('#leadBatch').value;

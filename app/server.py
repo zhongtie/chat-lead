@@ -630,6 +630,9 @@ class Handler(BaseHTTPRequestHandler):
         if label:
             where.append("label=?")
             args.append(label)
+        # 统计卡片跟随 批次/标签/群组/区域/成员 范围（含标签筛选）；不含卡片自身的 状态/严重程度/证据存疑 筛选，避免点击卡片后计数自塌缩
+        stat_sql = " and ".join(where)
+        stat_all = list(args)
         review = qs("review")
         if review == "none":
             where.append("review=''")
@@ -640,6 +643,8 @@ class Handler(BaseHTTPRequestHandler):
         if sev in ("高", "中", "低"):
             where.append("severity=?")
             args.append(sev)
+        if qs("ev_issue") in ("1", "true"):
+            where.append("evidence_ok=0")
         scope_sql = "batch_id=?" + ("".join(" and " + s for s in scope))
         scope_all = [batch_id] + scope_args
         conn = store.connect()
@@ -656,7 +661,7 @@ class Handler(BaseHTTPRequestHandler):
             for it in items:
                 it["phone"], it["region"] = umap.get((it["group_id"], it["user_id"]), ("", ""))
             merged = pipeline.group_findings_by_user(items)
-            # 统计只覆盖当前选定的群组/用户范围，避免跨群跨用户混合
+            # 统计覆盖当前选定的 批次/标签/群组/区域/成员 范围，避免跨群跨用户混合
             stat = conn.execute(
                 "select count(*) total, "
                 "sum(case when severity='高' then 1 else 0 end) high, "
@@ -664,7 +669,7 @@ class Handler(BaseHTTPRequestHandler):
                 "sum(case when review='confirmed' then 1 else 0 end) confirmed, "
                 "sum(case when review='false' then 1 else 0 end) false_cnt, "
                 "sum(case when evidence_ok=0 then 1 else 0 end) ev_issue "
-                "from findings where " + scope_sql, scope_all).fetchone()
+                "from findings where " + stat_sql, stat_all).fetchone()
             stats = {k: (stat[k] or 0) for k in ("total", "high", "unreviewed", "confirmed", "false_cnt", "ev_issue")}
             lab = conn.execute("select label, count(*) c from findings where " + scope_sql + " group by label order by c desc",
                                scope_all).fetchall()

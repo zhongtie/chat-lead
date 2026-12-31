@@ -10,6 +10,7 @@ import os
 import sqlite3
 
 import config
+import prompts
 
 TABLES = """
 CREATE TABLE IF NOT EXISTS batches(
@@ -191,11 +192,25 @@ def _migrate(conn):
         conn.execute("UPDATE batches SET group_count=?, note=? WHERE id=?", (gc, LEGACY_NOTE, b["id"]))
 
 
+def _normalize_labels(conn):
+    """历史数据归并：模型可能输出「网络赌博（刑法第303条）」这类带法条后缀的标签，统一归并到规范标签名。"""
+    fixed = 0
+    for r in conn.execute("SELECT DISTINCT label FROM findings").fetchall():
+        raw = r["label"] or ""
+        norm = prompts.canonical_label(raw)
+        if norm != raw:
+            conn.execute("UPDATE findings SET label=? WHERE label=?", (norm, raw))
+            fixed += 1
+    if fixed:
+        log("标签归一：已将 %d 个带法条/说明后缀的历史标签归并到规范标签名", fixed)
+
+
 def init():
     conn = connect()
     try:
         conn.executescript(TABLES)
         _migrate(conn)
+        _normalize_labels(conn)
         conn.executescript(INDEXES)
         # 研判任务都是本进程内的线程：服务重启后不可能还有在跑的，把中断的任务标为失败
         conn.execute("update jobs set status='failed', message=?, finished_at=? where status='running'",

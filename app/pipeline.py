@@ -411,7 +411,7 @@ def verify_findings(raw_findings, msgs):
         if not isinstance(f, dict):
             dropped += 1
             continue
-        label = str(f.get("label") or "").strip()
+        label = prompts.canonical_label(f.get("label"))  # 「网络赌博（刑法第303条）」等带法条后缀的标签归并到规范标签名
         if not label:
             dropped += 1
             continue

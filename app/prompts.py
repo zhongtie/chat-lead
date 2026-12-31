@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """风险标签体系与提示词模板。"""
+import re
 
 LABELS = [
     {
@@ -69,7 +70,7 @@ SYSTEM_PROMPT = """你是公安机关办案使用的线索研判助手，只负�
 1. 只依据给定原文判断；不得补充原文没有的事实，不得臆测身份、金额、主观故意。
 2. 每条线索至少给出 1 条证据：msg_id 是消息编号（[#数字] 中的数字），quote 必须是从这条消息原文中逐字复制的连续片段（不超过 50 字，不改写、不拼接、不加省略号）。
 3. 确无线索时返回 has_risk=false 且 findings 为空；语义含糊、可能只是普通聊天的内容标“低”并写明疑点，不要硬凑。
-4. severity 只能是 高/中/低；label 必须从给定标签清单中选择；confidence 是 0 到 1 的小数。
+4. severity 只能是 高/中/低；label 必须从给定标签清单中选择，且只填标签名称本身（如「网络赌博」），不要附带括号、法条或说明文字；confidence 是 0 到 1 的小数。
 5. 只输出一个 JSON 对象，不要任何解释文字或 Markdown 代码块。
 6. 本次输入是某一个群组的一段群聊记录，可能包含多位成员的发言。请对每位发言人分别评价其本人言行：每条线索只能归属一位发言人，user_id 必须取自该发言人消息行括号内的用户ID；roles 中的 name 只能是该发言人的显示名或“不确定”，elements.subject 填该发言人。不得把其他群组或其他用户的情况混入，不得推测未出场的人。
 
@@ -93,6 +94,27 @@ def taxonomy_text():
 
 def label_names():
     return [it["label"] for it in LABELS]
+
+
+def canonical_label(raw):
+    """把标签归一到标签清单中的规范名称。
+
+    模型有时会照抄清单格式输出「网络赌博（刑法第303条）」这类带法条/说明后缀的标签，
+    统一归并到规范标签名（如「网络赌博」）；不在清单内的自定义标签保留，仅去掉末尾括号附注。
+    """
+    s = re.sub(r"\s+", " ", str(raw or "").strip()).strip(" ,，、;；")
+    if not s:
+        return ""
+    names = label_names()
+    if s in names:
+        return s
+    base = re.sub(r"\s*[（(【\[][^）)】\]]*[）)】\]]\s*$", "", s).strip()
+    if base in names:
+        return base
+    for name in sorted(names, key=len, reverse=True):
+        if s.startswith(name) or base.startswith(name):
+            return name
+    return base or s
 
 
 def build_window_prompt(win, messages, taxonomy):
