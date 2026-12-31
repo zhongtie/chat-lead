@@ -167,9 +167,10 @@ function renderPreview() {
       '<span class="badge blue">' + esc(g.group_name) + ' <span class="mono">' + esc(g.group_id) + '</span> · ' + g.messages + ' 条 / ' + g.users + ' 人</span>').join(' ') + '</div>';
   }
   h += '<div class="muted" style="font-size:12px;margin:8px 0 6px">解析预览（前 ' + r.sample.length + ' 条，确认无误后再导入）：</div>';
-  h += '<div style="max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table class="tbl"><thead><tr><th>群组ID</th><th>群名称</th><th>用户ID</th><th>发送人</th><th>时间</th><th>内容</th></tr></thead><tbody>';
+  h += '<div style="max-height:280px;overflow:auto;border:1px solid var(--line);border-radius:8px"><table class="tbl"><thead><tr><th>群组ID</th><th>群名称</th><th>用户ID</th><th>发送人</th><th>关联手机</th><th>所属区域</th><th>时间</th><th>内容</th></tr></thead><tbody>';
   for (const m of r.sample) {
     h += '<tr><td class="mono">' + esc(m.group_id) + '</td><td>' + esc(m.group_name) + '</td><td class="mono">' + esc(m.user_id) + '</td><td>' + esc(m.sender) + '</td>' +
+      '<td>' + esc(m.phone || '-') + '</td><td>' + esc(m.region || '-') + '</td>' +
       '<td style="white-space:nowrap">' + esc(m.ts) + '</td><td class="clip">' + esc(m.content) + '</td></tr>';
   }
   h += '</tbody></table></div>';
@@ -506,7 +507,9 @@ function findingCard(f) {
     '<span class="conf">置信度 ' + Number(f.confidence || 0).toFixed(2) + '</span>' +
     '<span class="spacer"></span>' + (f.evidence_ok === 0 ? '<span class="badge amber">证据存疑</span> ' : '') + reviewBadge(f) +
     '<span class="badge gray" title="生成该线索的模型">' + esc(f.model || '-') + '</span></div>';
-  h += '<div class="fwho">群组 <b>' + esc(f.group_name) + '</b> <span class="mono">' + esc(f.group_id) + '</span>　·　成员 <b>' + esc(f.sender) + '</b> <span class="mono">' + esc(f.user_id) + '</span></div>';
+  h += '<div class="fwho">群组 <b>' + esc(f.group_name) + '</b> <span class="mono">' + esc(f.group_id) + '</span>　·　成员 <b>' + esc(f.sender) + '</b> <span class="mono">' + esc(f.user_id) + '</span>' +
+    (f.phone ? '　·　手机 <span class="mono">' + esc(f.phone) + '</span>' : '') +
+    (f.region ? '　·　区域 ' + esc(f.region) : '') + '</div>';
   h += '<div class="fsummary">' + esc(f.summary) + '</div>';
   if (ev) {
     h += '<div class="fquote"><span class="mid">#' + ev.msg_id + '</span><span class="who">' + esc(ev.sender || '') + '：</span>' +
@@ -548,7 +551,9 @@ function mergedClueCard(c) {
 function userGroupCard(g) {
   let h = '<div class="ugroup" data-gid="' + esc(g.group_id) + '" data-uid="' + esc(g.user_id) + '">';
   h += '<div class="uhead">' +
-    '<div class="fwho">群组 <b>' + esc(g.group_name) + '</b> <span class="mono">' + esc(g.group_id) + '</span>　·　成员 <b>' + esc(g.sender) + '</b> <span class="mono">' + esc(g.user_id) + '</span></div>' +
+    '<div class="fwho">群组 <b>' + esc(g.group_name) + '</b> <span class="mono">' + esc(g.group_id) + '</span>　·　成员 <b>' + esc(g.sender) + '</b> <span class="mono">' + esc(g.user_id) + '</span>' +
+      (g.phone ? '　·　手机 <span class="mono">' + esc(g.phone) + '</span>' : '') +
+      (g.region ? '　·　区域 ' + esc(g.region) : '') + '</div>' +
     '<div class="utags">' + (g.labels || []).map((x) => '<span class="badge blue">' + esc(x) + '</span>').join('') + '</div>' +
     '<div class="uside">合并线索 ' + (g.clues || []).length + ' 条 / 原始 ' + (g.raw_count || 0) + ' 条 ' + reviewBadge({ review: g.review }) + '</div>' +
     '</div>';

@@ -281,11 +281,15 @@ def group_findings_by_user(fs):
         clues = merge_findings_by_label(bucket)
         group_name = next((f.get("group_name") for f in bucket if f.get("group_name")), "")
         sender = next((f.get("sender") for f in bucket if f.get("sender")), "")
+        phone = next((f.get("phone") for f in bucket if f.get("phone")), "")
+        region = next((f.get("region") for f in bucket if f.get("region")), "")
         out.append({
             "group_id": gid,
             "group_name": group_name or "",
             "user_id": uid,
             "sender": sender or "",
+            "phone": phone or "",
+            "region": region or "",
             "labels": [c["label"] for c in clues],
             "review": _agg_review(bucket),
             "raw_count": len(bucket),

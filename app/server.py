@@ -601,6 +601,12 @@ class Handler(BaseHTTPRequestHandler):
                 " order by case severity when '高' then 0 when '中' then 1 else 2 end, confidence desc, id",
                 args).fetchall()
             items = [pipeline.finding_to_dict(r) for r in rows]
+            umap = {(r["group_id"], r["user_id"]): (r["phone"] or "", r["region"] or "")
+                    for r in conn.execute(
+                        "select group_id, user_id, max(phone) phone, max(region) region from messages "
+                        "where batch_id=? group by group_id, user_id", (batch_id,)).fetchall()}
+            for it in items:
+                it["phone"], it["region"] = umap.get((it["group_id"], it["user_id"]), ("", ""))
             merged = pipeline.group_findings_by_user(items)
             # 统计只覆盖当前选定的群组/用户范围，避免跨群跨用户混合
             stat = conn.execute(
